@@ -1,0 +1,46 @@
+name: bigtrout
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: bigtrout
+      POSTGRES_USER: bigtrout
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U bigtrout -d bigtrout']
+      interval: 5s
+      retries: 10
+  api:
+    build: .
+    restart: unless-stopped
+    init: true
+    environment: &env
+      DATABASE_URL: postgres://bigtrout:${DB_PASSWORD}@db:5432/bigtrout
+      REGISTRATION_PASSWORD: ${REGISTRATION_PASSWORD:?Set registration password}
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:8100}
+      APP_ALLOWED_ORIGINS: ${APP_ALLOWED_ORIGINS:-}
+      ALPACA_CREDENTIALS_FILE: /run/bigtrout/alpaca.json
+      COMPETITION_TIMEZONE: America/Chicago
+    volumes:
+      - ./.secrets:/run/bigtrout:ro
+    ports:
+      - '127.0.0.1:8100:8100'
+    depends_on:
+      db:
+        condition: service_healthy
+  worker:
+    build: .
+    restart: unless-stopped
+    init: true
+    volumes:
+      - ./.secrets:/run/bigtrout:ro
+    command: [npm, run, worker]
+    environment: *env
+    depends_on:
+      api:
+        condition: service_started
+volumes:
+  database:

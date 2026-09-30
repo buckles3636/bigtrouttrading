@@ -1,0 +1,9 @@
+node_modules
+dist
+.env
+.git
+backups
+.secrets
+
+.dev.env
+dist-dev/

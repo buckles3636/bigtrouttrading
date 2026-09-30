@@ -1,0 +1,21 @@
+node_modules/
+dist/
+.env
+backups/
+*.log
+.vercel/
+.secrets/
+
+.dev.env
+dist-dev/
+.env.*
+!.env.example
+*.dump
+__pycache__/
+docs/*.png
+docs/deployment*.json
+deploy/funnel-before.json
+
+# One-off local scaffolding script
+scripts/update-api.py
+scripts/animation-check.mjs

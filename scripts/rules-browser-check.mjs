@@ -1,0 +1,10 @@
+import {chromium} from '@playwright/test';
+const browser=await chromium.launch({headless:true,args:['--no-sandbox']});const page=await browser.newPage({viewport:{width:390,height:844}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
+await page.goto('http://localhost:8101');await page.getByLabel('Full name').fill('Odessa');await page.getByLabel('Personal password',{exact:true}).fill('UniqueTestingPasswordOnly');await page.getByRole('button',{name:'Enter the pond'}).click();
+await page.getByRole('heading',{name:'The competition rules have changed.'}).waitFor();
+const agree=page.getByRole('checkbox',{name:'I’ve read and agree to the updated competition rules.'});if(await agree.isEnabled())throw new Error('Rules agreement was enabled without reading');
+await page.getByRole('button',{name:'I’ve finished reading the rules'}).click();await agree.check();await page.getByRole('button',{name:'Accept updated rules'}).click();await page.getByRole('heading',{name:'The competition rules have changed.'}).waitFor({state:'hidden'});
+await page.getByRole('button',{name:'+ Publish a trade'}).click();const feed=page.locator('.modal form select').nth(2);await feed.selectOption('alpaca');if(await feed.inputValue()!=='alpaca')throw new Error('Alpaca feed unavailable');
+await page.getByRole('button',{name:'Close trade entry'}).click();await page.getByRole('button',{name:'Final roundup',exact:true}).click();await page.getByText('Opens December 29, 2026 at noon Central.',{exact:false}).waitFor();
+if(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth))throw new Error('Mobile overflow');if(errors.length)throw new Error(errors.join('\n'));
+console.log('Browser passed updated-rule acceptance, Alpaca selection, and gated final roundup');await browser.close();
