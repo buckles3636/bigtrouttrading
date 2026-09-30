@@ -19,3 +19,5 @@ deploy/funnel-before.json
 # One-off local scaffolding script
 scripts/update-api.py
 scripts/animation-check.mjs
+
+dist-vercel/
