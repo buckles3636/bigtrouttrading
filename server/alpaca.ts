@@ -15,7 +15,7 @@ export async function alpacaQuote(i:Instrument):Promise<Quote>{
  const c=alpacaConfig();if(!c)throw new Error('Alpaca credentials are not configured');
  const option=i.kind==='option';const feed=option?c.optionFeed:c.stockFeed;
  const path=option?`/v1beta1/options/quotes/latest?symbols=${encodeURIComponent(i.providerId)}&feed=${feed}`:`/v2/stocks/${encodeURIComponent(i.providerId)}/quotes/latest?feed=${feed}`;
- const r=await fetch('https://data.alpaca.markets'+path,{headers:{'APCA-API-KEY-ID':c.key,'APCA-API-SECRET-KEY':c.secret},signal:AbortSignal.timeout(10000)});
+ const r=await fetch('https://data.alpaca.markets'+path,{headers:{'APCA-API-KEY-ID':c.key,'APCA-API-SECRET-KEY':c.secret},signal:AbortSignal.timeout(10000),redirect:'error'});
  if(!r.ok)throw new Error(`Alpaca data HTTP ${r.status}`);
  const body=await r.json() as any;
  return quoteFromAlpaca(option?body.quotes?.[i.providerId]:body.quote,`Alpaca ${feed.toUpperCase()} midpoint${feed==='indicative'?' · indicative, modified quotes':''}`);

@@ -1,46 +1,77 @@
 name: bigtrout
+x-hardening: &hardening
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 128
+  mem_limit: 384m
+  cpus: 1.0
+  tmpfs: ['/tmp:rw,noexec,nosuid,size=32m,uid=1000,gid=1000,mode=1700']
+  logging: &logs
+    driver: local
+    options: {max-size: '10m', max-file: '3'}
 services:
   db:
-    image: postgres:17-alpine
+    image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
     restart: unless-stopped
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    security_opt: [no-new-privileges:true]
+    logging: *logs
     environment:
       POSTGRES_DB: bigtrout
       POSTGRES_USER: bigtrout
       POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
-    volumes:
-      - database:/var/lib/postgresql/data
+    volumes: [database:/var/lib/postgresql/data]
     healthcheck:
       test: [CMD-SHELL, 'pg_isready -U bigtrout -d bigtrout']
-      interval: 5s
+      interval: 10s
+      start_period: 10s
+      start_interval: 2s
       retries: 10
   api:
+    <<: *hardening
+    image: bigtrout-runtime:hardened
     build: .
-    restart: unless-stopped
-    init: true
-    environment: &env
-      DATABASE_URL: postgres://bigtrout:${DB_PASSWORD}@db:5432/bigtrout
+    environment:
+      DATABASE_URL: postgres://trout_api:${API_DB_PASSWORD:?Run scripts/provision-access.py}@db:5432/bigtrout
       REGISTRATION_PASSWORD: ${REGISTRATION_PASSWORD:?Set registration password}
+      RATE_LIMIT_SECRET: ${RATE_LIMIT_SECRET:?Run scripts/provision-access.py}
       APP_ORIGIN: ${APP_ORIGIN:-http://localhost:8100}
       APP_ALLOWED_ORIGINS: ${APP_ALLOWED_ORIGINS:-}
-      ALPACA_CREDENTIALS_FILE: /run/bigtrout/alpaca.json
-      COMPETITION_TIMEZONE: America/Chicago
-    volumes:
-      - ./.secrets:/run/bigtrout:ro
-    ports:
-      - '127.0.0.1:8100:8100'
+      ALPACA_CONFIGURED: ${ALPACA_CONFIGURED:-false}
+      ALPACA_STOCK_FEED: ${ALPACA_STOCK_FEED:-iex}
+      ALPACA_OPTION_FEED: ${ALPACA_OPTION_FEED:-indicative}
+    volumes: ['./backup-status:/run/bigtrout-backup:ro']
+    ports: ['127.0.0.1:8100:8100']
     depends_on:
-      db:
-        condition: service_healthy
+      db: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8100/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      start_period: 10s
+      start_interval: 2s
+      timeout: 5s
+      retries: 3
   worker:
-    build: .
-    restart: unless-stopped
-    init: true
-    volumes:
-      - ./.secrets:/run/bigtrout:ro
-    command: [npm, run, worker]
-    environment: *env
+    <<: *hardening
+    image: bigtrout-runtime:hardened
+    command: [node, server/worker.ts]
+    environment:
+      DATABASE_URL: postgres://trout_worker:${WORKER_DB_PASSWORD:?Run scripts/provision-access.py}@db:5432/bigtrout
+      ALPACA_CREDENTIALS_FILE: /run/bigtrout/alpaca.json
+    volumes: ['./.secrets:/run/bigtrout:ro']
     depends_on:
-      api:
-        condition: service_started
+      api: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, node, -e, "const fs=require('node:fs');process.exit(Date.now()-Number(fs.readFileSync('/tmp/worker-heartbeat','utf8'))<300000?0:1)"]
+      interval: 60s
+      timeout: 5s
+      start_period: 60s
+      start_interval: 5s
+      retries: 3
 volumes:
   database:

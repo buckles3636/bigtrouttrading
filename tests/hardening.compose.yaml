@@ -1,0 +1,42 @@
+name: bigtrout-check
+services:
+  db:
+    image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+    environment: {POSTGRES_DB: bigtrout, POSTGRES_USER: bigtrout, POSTGRES_PASSWORD: test-database-owner}
+    tmpfs: [/var/lib/postgresql/data]
+    mem_limit: 512m
+    healthcheck:
+      test: [CMD, pg_isready, -U, bigtrout]
+      interval: 1s
+      retries: 30
+  api:
+    image: bigtrout-runtime:hardened
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 384m
+    pids_limit: 128
+    tmpfs: ['/tmp:rw,noexec,nosuid,size=32m,uid=1000,gid=1000,mode=1700']
+    ports: ['127.0.0.1:18101:8100']
+    volumes: ['../dist:/app/dist:ro']
+    environment:
+      DATABASE_URL: postgres://trout_api:${API_DB_PASSWORD}@db:5432/bigtrout
+      RATE_LIMIT_SECRET: ${RATE_LIMIT_SECRET}
+      REGISTRATION_PASSWORD: aaaaaa
+      APP_ORIGIN: http://localhost:18101
+    depends_on:
+      db: {condition: service_healthy}
+  worker:
+    image: bigtrout-runtime:hardened
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 384m
+    pids_limit: 128
+    tmpfs: ['/tmp:rw,noexec,nosuid,size=32m,uid=1000,gid=1000,mode=1700']
+    command: [node, server/worker.ts, --once]
+    environment:
+      DATABASE_URL: postgres://trout_worker:${WORKER_DB_PASSWORD}@db:5432/bigtrout
+networks:
+  default:
+    internal: false

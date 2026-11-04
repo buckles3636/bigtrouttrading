@@ -7,3 +7,9 @@ backups
 
 .dev.env
 dist-dev/
+
+dist-vercel/
+.env.*
+*.dump
+*.gpg
+docs/deployment*.json

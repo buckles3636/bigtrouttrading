@@ -32,6 +32,29 @@ export type Entry=z.infer<typeof eventSchema>;
 export type Instrument=z.infer<typeof instrumentSchema>;
 export type Quote={price:string;asOf:string;source:string;quality:'market'|'manual';receivedAt?:string};
 export type Event={id:string;userId:string;publishedAt:string;voidedAt?:string|null;voidReason?:string|null;data:Entry};
+// US equity/option prices don't move outside the regular session (Mon–Fri 9:30–16:00 New York), so the last
+// quote from the latest session stays valid overnight and on weekends. Holidays are conservatively treated as stale.
+function nyClock(t:number){
+ const parts=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',weekday:'short',hourCycle:'h23'}).formatToParts(new Date(t)).map(x=>[x.type,x.value]));
+ return {y:+parts.year,m:+parts.month,d:+parts.day,minutes:+parts.hour*60+ +parts.minute,weekday:parts.weekday as string,offset:Date.UTC(+parts.year,+parts.month-1,+parts.day,+parts.hour,+parts.minute,+parts.second)-Math.floor(t/1000)*1000};
+}
+const weekend=(w:string)=>w==='Sat'||w==='Sun';
+export function lastSessionOpen(now:number){
+ const c=nyClock(now);
+ let day=Date.UTC(c.y,c.m-1,c.d);
+ if(weekend(c.weekday)||c.minutes<570)day-=86400000;
+ for(;;){const w=new Date(day).getUTCDay();if(w!==0&&w!==6)break;day-=86400000;}
+ const guess=day+570*60000;
+ return guess-nyClock(guess).offset;
+}
+export function marketOpen(now:number){const c=nyClock(now);return !weekend(c.weekday)&&c.minutes>=570&&c.minutes<960;}
+export function quoteStale(i:Instrument,quote:Quote|undefined,now:number){
+ if(!quote)return true;
+ const age=now-Date.parse(quote.asOf);
+ if(age<=120000)return false;
+ if(i.provider==='alpaca'&&['stock','etf','option'].includes(i.kind)&&!marketOpen(now))return Date.parse(quote.asOf)<lastSessionOpen(now);
+ return true;
+}
 export function instrumentKey(i:Instrument){return JSON.stringify([i.id,i.kind,i.multiplier,i.currency,i.provider,i.providerId,i.outcome??'',i.expiry??'',i.strike??'',i.optionType??'']);}
 export function calculate(events:Event[],quotes:Record<string,Quote>={},now=Date.now()){
  let cash=new Decimal(0),capital=new Decimal(0),withdrawn=new Decimal(0),fees=new Decimal(0),initials=0;
@@ -72,6 +95,18 @@ export function calculate(events:Event[],quotes:Record<string,Quote>={},now=Date
    if(e.type==='fee'){cash=cash.minus(amount);fees=fees.plus(amount);}
   }
  }
+ // Kalshi pays $1/$0 per contract at final settlement and removes the position. Close such positions at
+ // the settlement price: proceeds go to cash (shorts pay out), P&L moves to realized. No ledger events are written.
+ const settled:{instrument:Instrument;quantity:string;price:string;proceeds:string;realized:string;settledAt:string}[]=[];
+ for(const pos of positions.values()){
+  const quote=quotes[pos.instrument.id];
+  if(pos.quantity.isZero()||pos.instrument.provider!=='kalshi'||quote?.source!=='Kalshi settlement'||quote.quality!=='market')continue;
+  const price=new Decimal(quote.price),m=new Decimal(pos.instrument.multiplier),proceeds=pos.quantity.mul(price).mul(m);
+  const realized=proceeds.minus(pos.cost.mul(m));
+  cash=cash.plus(proceeds);pos.realized=pos.realized.plus(realized);
+  settled.push({instrument:pos.instrument,quantity:pos.quantity.toString(),price:price.toString(),proceeds:proceeds.toString(),realized:realized.toString(),settledAt:quote.asOf});
+  pos.quantity=new Decimal(0);pos.cost=new Decimal(0);
+ }
  let marked=cash,complete=true;
  const holdings=[...positions.values()].filter(p=>!p.quantity.isZero()).map(p=>{
   const quote=quotes[p.instrument.id];
@@ -79,9 +114,55 @@ export function calculate(events:Event[],quotes:Record<string,Quote>={},now=Date
   const unrealized=quote?new Decimal(quote.price).mul(p.quantity).minus(p.cost).mul(p.instrument.multiplier):null;
   const value=p.instrument.kind==='perp'?unrealized:quote?p.quantity.mul(quote.price).mul(p.instrument.multiplier):null;
   if(value)marked=marked.plus(value);else complete=false;
-  return {instrument:p.instrument,quantity:p.quantity.toString(),averageEntry:p.cost.div(p.quantity).toString(),realized:p.realized.toString(),value:value?.toString()??null,unrealized:unrealized?.toString()??null,notional:p.instrument.kind==='option'?null:notional?.toString()??null,margin:p.instrument.kind==='perp'?p.margin.toString():null,leverage:p.instrument.kind==='perp'&&notional&&p.margin.gt(0)?notional.div(p.margin).toString():null,quote:quote??null,stale:!quote||now-Date.parse(quote.asOf)>120000};
+  return {instrument:p.instrument,quantity:p.quantity.toString(),averageEntry:p.cost.div(p.quantity).toString(),realized:p.realized.toString(),value:value?.toString()??null,unrealized:unrealized?.toString()??null,notional:p.instrument.kind==='option'?null:notional?.toString()??null,margin:p.instrument.kind==='perp'?p.margin.toString():null,leverage:p.instrument.kind==='perp'&&notional&&p.margin.gt(0)?notional.div(p.margin).toString():null,quote:quote??null,stale:quoteStale(p.instrument,quote,now)};
  });
  const committedMargin=[...positions.values()].reduce((sum,p)=>sum.plus(p.margin),new Decimal(0));
  const grossNotional=holdings.every(h=>h.notional!==null)?holdings.reduce((sum,h)=>sum.plus(h.notional!),new Decimal(0)):null;
- return {committedMargin:committedMargin.toString(),uncommittedCash:cash.minus(committedMargin).toString(),grossNotional:grossNotional?.toString()??null,cash:cash.toString(),capital:capital.toString(),withdrawn:withdrawn.toString(),fees:fees.toString(),equity:complete?marked.toString():null,prizeValue:complete?marked.plus(withdrawn).toString():null,rebuyRequired:complete&&holdings.every(h=>!h.stale)?marked.plus(withdrawn).lt(20):null,profit:complete?marked.plus(withdrawn).minus(capital).toString():null,holdings,complete,provisional:true};
+ return {settled,committedMargin:committedMargin.toString(),uncommittedCash:cash.minus(committedMargin).toString(),grossNotional:grossNotional?.toString()??null,cash:cash.toString(),capital:capital.toString(),withdrawn:withdrawn.toString(),fees:fees.toString(),equity:complete?marked.toString():null,prizeValue:complete?marked.plus(withdrawn).toString():null,rebuyRequired:complete&&holdings.every(h=>!h.stale)?marked.plus(withdrawn).lt(20):null,profit:complete?marked.plus(withdrawn).minus(capital).toString():null,holdings,complete,provisional:true};
+}
+
+// Display values for each reported trade, replayed with the same average-cost rules as calculate():
+// total = |quantity| × price × multiplier; opening trades show what those units are worth now (or at Kalshi
+// settlement); closing trades show the average cost basis of the units they closed. Settled Kalshi
+// positions become synthetic "sold" rows; nothing is written to the ledger.
+export type TradeValue={total:string;basis:string|null;current:string|null;status:'open'|'closed'|'settled'|'partly closed';action:'opened'|'closed'|'mixed'};
+export type Settlement={id:string;userId:string;at:string;instrument:Instrument;quantity:string;price:string;proceeds:string;basis:string;realized:string};
+export function tradeBook(events:Event[],quotes:Record<string,Quote>={},settledAt:Record<string,string>={}){
+ const values:Record<string,TradeValue>={},settlements:Settlement[]=[];
+ const positions=new Map<string,{instrument:Instrument;quantity:Decimal;cost:Decimal;opens:{id:string;quantity:Decimal;original:Decimal}[]}>();
+ for(const e of events){
+  if(e.voidedAt||e.data.type!=='trade')continue;
+  const d=e.data,q=new Decimal(d.quantity),p=new Decimal(d.price),m=new Decimal(d.instrument.multiplier);
+  let pos=positions.get(d.instrument.id);
+  if(!pos){pos={instrument:d.instrument,quantity:new Decimal(0),cost:new Decimal(0),opens:[]};positions.set(d.instrument.id,pos);}
+  const old=pos.quantity,avg=old.isZero()?new Decimal(0):pos.cost.div(old);
+  const closing=old.isZero()||old.isPositive()===q.isPositive()?new Decimal(0):Decimal.min(old.abs(),q.abs());
+  const opening=q.abs().minus(closing);
+  const total=q.abs().mul(p).mul(m);
+  values[e.id]={total:total.toString(),basis:closing.gt(0)?closing.mul(avg.abs()).mul(m).toString():null,current:null,status:'closed',action:closing.gt(0)?(opening.gt(0)?'mixed':'closed'):'opened'};
+  if(closing.gt(0)){
+   // Remove closed units from the oldest still-open lots so their rows show what is actually left.
+   let left=closing;for(const lot of pos.opens){if(left.isZero())break;const take=Decimal.min(lot.quantity,left);lot.quantity=lot.quantity.minus(take);left=left.minus(take);}
+   pos.opens=pos.opens.filter(l=>l.quantity.gt(0));
+  }
+  if(closing.gt(0)&&opening.isZero()){const next=old.plus(q);pos.cost=next.isZero()?new Decimal(0):next.mul(avg);}
+  else if(closing.gt(0)){pos.cost=old.plus(q).mul(p);pos.opens=[];}
+  else pos.cost=pos.cost.plus(q.mul(p));
+  pos.quantity=old.plus(q);
+  if(opening.gt(0))pos.opens.push({id:e.id,quantity:opening,original:opening});
+ }
+ for(const pos of positions.values()){
+  const quote=quotes[pos.instrument.id],m=new Decimal(pos.instrument.multiplier);
+  const settled=!pos.quantity.isZero()&&pos.instrument.provider==='kalshi'&&quote?.source==='Kalshi settlement'&&quote.quality==='market';
+  for(const lot of pos.opens){
+   const v=values[lot.id];
+   v.status=settled?'settled':lot.quantity.lt(lot.original)?'partly closed':'open';
+   if(quote&&pos.instrument.kind!=='perp')v.current=lot.quantity.mul(quote.price).mul(m).toString();
+  }
+  if(settled){
+   const price=new Decimal(quote.price),proceeds=pos.quantity.mul(price).mul(m),basis=pos.cost.mul(m);
+   settlements.push({id:'settlement:'+pos.instrument.id,userId:events[0]?.userId??'',at:settledAt[pos.instrument.id]??quote.asOf,instrument:pos.instrument,quantity:pos.quantity.toString(),price:price.toString(),proceeds:proceeds.abs().toString(),basis:basis.abs().toString(),realized:proceeds.minus(basis).toString()});
+  }
+ }
+ return {values,settlements};
 }

@@ -23,3 +23,21 @@ test('Contracts present in both event response locations are deduplicated',async
  const request=(async(url:any)=>String(url).includes('/markets/')?new Response('{}',{status:404}):Response.json({markets:[m],event:{markets:[m]}})) as typeof fetch;
  assert.equal((await resolveKalshi('GTA6',request)).markets.length,1);
 });
+test('Series links ending in a page slug list open contracts from the series',async()=>{
+ const urls:string[]=[];
+ const request=(async(url:any)=>{const u=String(url);urls.push(u);if(!u.includes('series_ticker='))return new Response('{}',{status:404});return Response.json({events:[{event_ticker:'GTA6',markets:[{ticker:'KXGTA6-26OCT31',status:'finalized'},{ticker:'KXGTA6-26NOV30',status:'active',title:'Before December 2026'}]}]});}) as typeof fetch;
+ const r=await resolveKalshi('https://kalshi.com/markets/kxgta6/gta-6-release-date',request);
+ assert.deepEqual(r.markets.map((m:any)=>m.ticker),['KXGTA6-26NOV30']);
+ assert.ok(urls.some(u=>u.includes('series_ticker=KXGTA6')));
+ const bare=await resolveKalshi('https://kalshi.com/markets/kxgta6',request);
+ assert.equal(bare.markets.length,1);
+});
+test('A single-contract link also lists the other contracts in its event, with prices',async()=>{
+ const request=(async(url:any)=>{const u=String(url);
+  if(u.includes('/markets/GAME-TES'))return Response.json({market:{ticker:'GAME-TES',event_ticker:'GAME',title:'Top Esports wins',yes_sub_title:'Top Esports',yes_ask_dollars:'0.4700',no_ask_dollars:'0.5400'}});
+  if(u.includes('/events/GAME'))return Response.json({event:{markets:[{ticker:'GAME-IG',title:'Invictus Gaming wins',yes_sub_title:'Invictus Gaming',yes_ask_dollars:'0.5400'},{ticker:'GAME-TES',title:'Top Esports wins',yes_sub_title:'Top Esports',yes_ask_dollars:'0.4700'}]}});
+  return new Response('{}',{status:404});}) as typeof fetch;
+ const r=await resolveKalshi('https://kalshi.com/markets/kxlolgame/lol/game-tes',request);
+ assert.deepEqual(r.markets.map((m:any)=>m.ticker),['GAME-IG','GAME-TES']);
+ assert.equal(r.selected,'GAME-TES');assert.equal(r.markets[0].yesAsk,'0.5400');assert.equal(r.markets[1].yesLabel,'Top Esports');
+});
