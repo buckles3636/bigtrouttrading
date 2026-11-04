@@ -1,5 +1,5 @@
 import {db,events,quotes,settlementTimes} from './db.ts';
-import {calculate,tradeBook,type Event} from './ledger.ts';
+import {calculate,tradeBook,positionBook,type Event} from './ledger.ts';
 import {coalescedCache} from './cache.ts';
 
 export function groupEvents(all:Event[]){const grouped=new Map<string,Event[]>();for(const e of all){let list=grouped.get(e.userId);if(!list){list=[];grouped.set(e.userId,list);}list.push(e);}return grouped;}
@@ -32,7 +32,7 @@ export const boardCache=coalescedCache(5000,async()=>{
  const grouped=groupEvents(all),histories=new Map<string,any[]>();
  for(const {user_id,...point} of history.rows){let list=histories.get(user_id);if(!list){list=[];histories.set(user_id,list);}list.push(point);}
  const portfolios=people.rows.map(u=>({...u,...calculate(grouped.get(u.id)||[],marks),history:histories.get(u.id)||[]}));
- const books=new Map(people.rows.map(u=>[u.id as string,tradeBook(grouped.get(u.id)||[],marks,settledAt)]));
+ const books=new Map(people.rows.map(u=>[u.id as string,{...tradeBook(grouped.get(u.id)||[],marks,settledAt),positions:positionBook(grouped.get(u.id)||[],marks,settledAt)}]));
  return {all,portfolios,books,serverTime:new Date().toISOString()};
 });
 

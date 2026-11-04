@@ -51,3 +51,21 @@ test('Trade book: closed positions show no current value; live positions are not
  const open=tradeBook([start,a],q('0.9','Kalshi outcome bid'));
  assert.equal(open.values[a.id].status,'open');assert.equal(open.values[a.id].current,'9');
 });
+import {positionBook} from '../server/ledger.ts';
+test('Positions: a settled Kalshi buy is one entry with bought and settled dates',()=>{
+ const a=trade('91.3','0.158');
+ const [p,...rest]=positionBook([start,a],q('1'),{'kalshi:KX-A:yes':'2026-10-25T18:00:00Z'});
+ assert.equal(rest.length,0);assert.equal(p.status,'settled');assert.equal(p.openedAt,'2026-10-01T00:00:00Z');assert.equal(p.closedAt,'2026-10-25T18:00:00Z');
+ assert.equal(p.openTotal,'14.4254');assert.equal(p.closeTotal,'91.3');assert.equal(Number(p.realized).toFixed(4),'76.8746');assert.equal(p.quantity,'0');
+});
+test('Positions: buys and sales of one round trip merge; partial sale stays open; reversal splits',()=>{
+ const a=trade('10','0.4','0.1'),b=trade('-4','0.6'),c=trade('-6','0.7'),d=trade('5','0.5');
+ const ps=positionBook([start,a,b,c,d],q('0.8','Kalshi outcome bid'));
+ assert.equal(ps.length,2);
+ const closed=ps.find(p=>p.status==='closed')!,open=ps.find(p=>p.status==='open')!;
+ assert.deepEqual(closed.tradeIds,[a.id,b.id,c.id]);assert.equal(closed.opens,1);assert.equal(closed.closes,2);
+ assert.equal(closed.closeTotal,'6.6');assert.equal(Number(closed.realized).toFixed(2),'2.60');assert.equal(closed.fees,'0.1');
+ assert.equal(open.currentValue,'4');assert.equal(open.unrealized,'1.5');
+ const r=positionBook([start,trade('2','0.5'),trade('-5','0.6')],q('0.6','Kalshi outcome bid'));
+ assert.equal(r.length,2);assert.equal(r.find(p=>p.status==='closed')!.side,'long');assert.equal(r.find(p=>p.status==='open')!.side,'short');assert.equal(r.find(p=>p.status==='open')!.quantity,'-3');
+});

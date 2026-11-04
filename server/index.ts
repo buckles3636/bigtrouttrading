@@ -1,4 +1,4 @@
-import {publicProfile,publicSettlement} from './public-profile.ts';
+import {publicProfile} from './public-profile.ts';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import staticFiles from '@fastify/static';
@@ -94,8 +94,8 @@ app.get('/api/public-board',async(req,reply)=>{
  return conditionalJSON(req,reply,{portfolios:portfolios.map(p=>({id:p.id,name:p.name,holdings:p.holdings.map((h:any,index:number)=>({instrument:{id:String(index),label:h.instrument.label,kind:h.instrument.kind,outcome:h.instrument.outcome},quantity:h.quantity})),history:p.history.map(({at,equity,stale}:any)=>({at,equity,stale}))})),serverTime,sandbox:environment.sandbox});
 });
 app.get('/api/public-profiles/:id',async(req,reply)=>{
- const {books}=await boardCache.get();
- const profile=await publicProfile(db,req.params,req.query,id=>books.get(id));
+ const {books,all}=await boardCache.get();
+ const profile=await publicProfile(db,req.params,req.query,id=>books.get(id),id=>all.filter(e=>e.userId===id&&e.voidedAt&&e.data.type==='trade').map(e=>({id:e.id,data:e.data,published_at:e.publishedAt,voided_at:e.voidedAt})).reverse());
  if(!profile)return reply.code(404).send({error:'Participant not found'});
  return conditionalJSON(req,reply,profile);
 });
@@ -111,8 +111,7 @@ app.get('/api/pond',async(req,reply)=>{
  const {all,portfolios,books,serverTime}=await boardCache.get();
  const tape=all.filter((e,i)=>i>=all.length-200||e.userId===me.id).reverse();
  const tapeValues=Object.fromEntries(tape.map(e=>[e.id,books.get(e.userId)?.values[e.id]??null]).filter(([,v])=>v));
- const settlements=[...books.entries()].flatMap(([userId,b])=>b.settlements.map(x=>({...publicSettlement(x),userId})));
- return conditionalJSON(req,reply,{me,...(me.role==='admin'&&!environment.sandbox?{backup:backupStatus()}:{}),sandbox:environment.sandbox,needsRulesAcceptance:me.rules_version!==rulesVersion,alpacaConfigured,timezone:schedule.timezone,schedule,scoringStatus:'Pre-tax standings; actual tax reconciled at final roundup',portfolios,tape,tapeValues,settlements,serverTime});
+ return conditionalJSON(req,reply,{me,...(me.role==='admin'&&!environment.sandbox?{backup:backupStatus()}:{}),sandbox:environment.sandbox,needsRulesAcceptance:me.rules_version!==rulesVersion,alpacaConfigured,timezone:schedule.timezone,schedule,scoringStatus:'Pre-tax standings; actual tax reconciled at final roundup',portfolios,tape,tapeValues,serverTime});
 });
 app.post('/api/events',async(req,reply)=>{
  const me=await user(req);if(!me)return reply.code(401).send({error:'Sign in first'});

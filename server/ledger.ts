@@ -166,3 +166,50 @@ export function tradeBook(events:Event[],quotes:Record<string,Quote>={},settledA
  }
  return {values,settlements};
 }
+
+// One entry per position lifecycle: opens when an instrument goes from flat to held, closes when it returns to
+// flat (sale/cover) or Kalshi settles it. Reversals through zero close one position and open the next.
+export type Position={id:string;instrument:Instrument;side:'long'|'short';status:'open'|'closed'|'settled';openedAt:string;closedAt:string|null;
+ opened:string;openTotal:string;closed:string;closeTotal:string;quantity:string;currentValue:string|null;fees:string;realized:string;unrealized:string|null;
+ opens:number;closes:number;platforms:string[];tradeIds:string[]};
+export function positionBook(events:Event[],quotes:Record<string,Quote>={},settledAt:Record<string,string>={}){
+ type Open={p:Position;qty:Decimal;cost:Decimal;opened:Decimal;openTotal:Decimal;closed:Decimal;closeTotal:Decimal;fees:Decimal;realized:Decimal};
+ const done:Position[]=[],live=new Map<string,Open>();
+ const fresh=(e:Event,i:Instrument,side:'long'|'short'):Open=>({p:{id:e.id,instrument:i,side,status:'open',openedAt:(e.data as any).executedAt,closedAt:null,opened:'0',openTotal:'0',closed:'0',closeTotal:'0',quantity:'0',currentValue:null,fees:'0',realized:'0',unrealized:null,opens:0,closes:0,platforms:[],tradeIds:[]},qty:new Decimal(0),cost:new Decimal(0),opened:new Decimal(0),openTotal:new Decimal(0),closed:new Decimal(0),closeTotal:new Decimal(0),fees:new Decimal(0),realized:new Decimal(0)});
+ const finish=(o:Open,status:Position['status'],at:string|null)=>{
+  const m=new Decimal(o.p.instrument.multiplier);
+  Object.assign(o.p,{status,closedAt:status==='open'?null:at,opened:o.opened.toString(),openTotal:o.openTotal.toString(),closed:o.closed.toString(),closeTotal:o.closeTotal.toString(),quantity:o.qty.toString(),fees:o.fees.toString(),realized:o.realized.toString()});
+  if(status==='open'){const q=quotes[o.p.instrument.id];if(q&&o.p.instrument.kind!=='perp'){const v=o.qty.mul(q.price).mul(m);o.p.currentValue=v.abs().toString();o.p.unrealized=v.minus(o.cost.mul(m)).toString();}}
+  done.push(o.p);
+ };
+ for(const e of events){
+  if(e.voidedAt||e.data.type!=='trade')continue;
+  const d=e.data,i=d.instrument,m=new Decimal(i.multiplier);let q=new Decimal(d.quantity);const p=new Decimal(d.price);
+  let o=live.get(i.id);let fee=new Decimal(d.fee);
+  while(!q.isZero()){
+   if(!o){o=fresh(e,i,q.isPositive()?'long':'short');live.set(i.id,o);}
+   if(!o.p.tradeIds.includes(e.id)){o.p.tradeIds.push(e.id);if(!o.p.platforms.includes(d.platform))o.p.platforms.push(d.platform);}
+   o.fees=o.fees.plus(fee);fee=new Decimal(0);
+   const same=o.qty.isZero()||o.qty.isPositive()===q.isPositive();
+   if(same){o.qty=o.qty.plus(q);o.cost=o.cost.plus(q.mul(p));o.opened=o.opened.plus(q.abs());o.openTotal=o.openTotal.plus(q.abs().mul(p).mul(m));o.p.opens++;q=new Decimal(0);}
+   else{
+    const take=Decimal.min(o.qty.abs(),q.abs()),sign=o.qty.isPositive()?1:-1,avg=o.cost.div(o.qty);
+    o.realized=o.realized.plus(p.minus(avg).mul(take).mul(sign).mul(m));
+    o.cost=o.cost.minus(avg.mul(take).mul(sign));o.qty=o.qty.minus(take.mul(sign));
+    o.closed=o.closed.plus(take);o.closeTotal=o.closeTotal.plus(take.mul(p).mul(m));o.p.closes++;
+    q=q.plus(take.mul(sign));
+    if(o.qty.isZero()){finish(o,'closed',d.executedAt);live.delete(i.id);o=undefined;}
+   }
+  }
+ }
+ for(const o of live.values()){
+  const q=quotes[o.p.instrument.id],m=new Decimal(o.p.instrument.multiplier);
+  if(o.p.instrument.provider==='kalshi'&&q?.source==='Kalshi settlement'&&q.quality==='market'){
+   const price=new Decimal(q.price),sign=o.qty.isPositive()?1:-1,avg=o.cost.div(o.qty);
+   o.realized=o.realized.plus(price.minus(avg).mul(o.qty.abs()).mul(sign).mul(m));
+   o.closed=o.closed.plus(o.qty.abs());o.closeTotal=o.closeTotal.plus(o.qty.abs().mul(price).mul(m));o.cost=new Decimal(0);o.qty=new Decimal(0);
+   finish(o,'settled',settledAt[o.p.instrument.id]??q.asOf);
+  }else finish(o,'open',null);
+ }
+ return done.sort((a,b)=>Date.parse(b.closedAt??b.openedAt)-Date.parse(a.closedAt??a.openedAt)||Date.parse(b.openedAt)-Date.parse(a.openedAt));
+}

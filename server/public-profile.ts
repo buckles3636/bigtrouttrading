@@ -1,6 +1,6 @@
 import type {Pool} from 'pg';
 import {z} from 'zod';
-import type {TradeValue,Settlement} from './ledger.ts';
+import type {TradeValue,Settlement,Position} from './ledger.ts';
 
 // Explicit public projection: no notes, tax evidence, cash events or account metadata.
 export function publicTrade(row:any){
@@ -9,7 +9,7 @@ export function publicTrade(row:any){
   instrument:{label:i.label,kind:i.kind,outcome:i.outcome,multiplier:i.multiplier,expiry:i.expiry,strike:i.strike,optionType:i.optionType},
   quantity:d.quantity,price:d.price,fee:d.fee,platform:d.platform,executedAt:d.executedAt,leverage:d.leverage,margin:d.margin};
 }
-export async function publicProfile(db:Pool,params:unknown,query:unknown,book?:(id:string)=>{values:Record<string,TradeValue>;settlements:Settlement[]}|undefined){
+export async function publicProfile(db:Pool,params:unknown,query:unknown,book?:(id:string)=>{values:Record<string,TradeValue>;settlements:Settlement[];positions:Position[]}|undefined,removed?:(id:string)=>any[]){
  const {id}=z.object({id:z.string().uuid()}).parse(params);
  const {before}=z.object({before:z.string().uuid().optional()}).parse(query);
  const person=await db.query('SELECT id,name FROM users WHERE id=$1',[id]);
@@ -28,9 +28,16 @@ export async function publicProfile(db:Pool,params:unknown,query:unknown,book?:(
  const upper=before?Date.parse((await db.query('SELECT published_at FROM events WHERE id=$1',[before])).rows[0].published_at):Infinity;
  const lower=nextCursor?Date.parse(rows.at(-1).published_at):-Infinity;
  const settlements=(b?.settlements??[]).filter(x=>{const t=Date.parse(x.at);return t<upper&&t>=lower;}).map(publicSettlement);
- return {person:person.rows[0],trades:rows.map(r=>({...publicTrade(r),value:b?.values[r.id]??null})),settlements,nextCursor};
+ // First page also carries the one-entry-per-position view and removed (corrected) entries.
+ const extra=before?{}:{positions:(b?.positions??[]).map(publicPosition),removed:(removed?.(id)??[]).map(publicTrade)};
+ return {person:person.rows[0],trades:rows.map(r=>({...publicTrade(r),value:b?.values[r.id]??null})),settlements,nextCursor,...extra};
 }
 export function publicSettlement(x:Settlement){
  const i=x.instrument;
  return {id:x.id,at:x.at,instrument:{label:i.label,kind:i.kind,outcome:i.outcome,multiplier:i.multiplier},quantity:x.quantity,price:x.price,proceeds:x.proceeds,basis:x.basis,realized:x.realized};
+}
+export function publicPosition(x:Position){
+ const i=x.instrument;
+ return {id:x.id,instrument:{label:i.label,kind:i.kind,outcome:i.outcome,multiplier:i.multiplier,expiry:i.expiry,strike:i.strike,optionType:i.optionType},side:x.side,status:x.status,openedAt:x.openedAt,closedAt:x.closedAt,
+  opened:x.opened,openTotal:x.openTotal,closed:x.closed,closeTotal:x.closeTotal,quantity:x.quantity,currentValue:x.currentValue,fees:x.fees,realized:x.realized,unrealized:x.unrealized,opens:x.opens,closes:x.closes,platforms:x.platforms};
 }
