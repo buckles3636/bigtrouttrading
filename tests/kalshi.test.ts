@@ -41,3 +41,22 @@ test('A single-contract link also lists the other contracts in its event, with p
  assert.deepEqual(r.markets.map((m:any)=>m.ticker),['GAME-IG','GAME-TES']);
  assert.equal(r.selected,'GAME-TES');assert.equal(r.markets[0].yesAsk,'0.5400');assert.equal(r.markets[1].yesLabel,'Top Esports');
 });
+test('Kalshi combo markets without a resting book are valued from their legs',async()=>{
+ const {kalshiQuote}=await import('../server/pricing.ts');
+ const markets:Record<string,any>={
+  COMBO:{status:'active',result:'',yes_bid_dollars:'0.0000',yes_bid_size_fp:'0.00',no_bid_dollars:'0.0000',no_bid_size_fp:'0.00',
+   mve_selected_legs:[{market_ticker:'A',side:'yes'},{market_ticker:'B',side:'yes'},{market_ticker:'C',side:'no'}]},
+  A:{status:'finalized',result:'yes'},B:{status:'finalized',result:'yes'},
+  C:{status:'active',result:'',no_bid_dollars:'0.8900',no_ask_dollars:'0.9000'},
+ };
+ const request=(async(url:any)=>Response.json({market:markets[decodeURIComponent(String(url).split('/').pop()!)]})) as typeof fetch;
+ const inst=(outcome:string)=>({id:'k',kind:'prediction',label:'COMBO',outcome,currency:'USD',provider:'kalshi',multiplier:'1',providerId:'COMBO'}) as any;
+ assert.deepEqual(await kalshiQuote(inst('yes'),request),{price:'0.8900',source:'Kalshi combo legs (bid)'});
+ assert.deepEqual(await kalshiQuote(inst('no'),request),{price:'0.1000',source:'Kalshi combo legs (bid)'});
+ markets.B.result='no';
+ assert.equal((await kalshiQuote(inst('yes'),request)).price,'0.0000');
+ markets.COMBO.yes_bid_size_fp='5.00';markets.COMBO.yes_bid_dollars='0.4000';
+ assert.deepEqual(await kalshiQuote(inst('yes'),request),{price:'0.4000',source:'Kalshi outcome bid'});
+ markets.COMBO.status='finalized';markets.COMBO.result='yes';
+ assert.deepEqual(await kalshiQuote(inst('yes'),request),{price:'1',source:'Kalshi settlement'});
+});
