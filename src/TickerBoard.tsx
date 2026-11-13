@@ -1,3 +1,4 @@
+import {BuyInStatus} from './BuyInStatus';
 import {useLayoutEffect,useRef,useState} from 'react';
 import {Chart} from './PortfolioChart';
 export function TickerBoard({players,serverTime,error,onClose}:{players:any[];serverTime:string;error:string;onClose:()=>void}){
@@ -18,7 +19,7 @@ export function TickerBoard({players,serverTime,error,onClose}:{players:any[];se
   <div className="ticker-viewport" ref={viewport}><div className="ticker-board" ref={board} style={{width:fit.width,transform:`scale(${fit.scale})`,gridTemplateColumns:`repeat(${Math.min(4,Math.max(1,Math.ceil(Math.sqrt(players.length))))}, minmax(0,1fr))`}}>
    {!players.length&&<p>No players have joined yet.</p>}
    {players.map(p=><a className="ticker-player ticker-profile-link" key={p.id} href={`#player/${p.id}`} aria-label={`View all trades by ${p.name}`}>
-    <div className="ticker-player-head"><h2>{p.name} ↗</h2></div>
+    <div className="ticker-player-head"><h2>{p.name} ↗</h2></div><BuyInStatus player={p}/>
     <div className="ticker-player-chart"><div className="ticker-chart-title">Portfolio value · USD</div><Chart history={p.history||[]} name={p.name}/></div>
    </a>)}
   </div></div>

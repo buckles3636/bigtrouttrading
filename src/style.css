@@ -52,3 +52,5 @@
 .position-dates{display:flex;flex-wrap:wrap;gap:.25rem .6rem;align-items:baseline;margin:.15rem 0 .5rem;font-size:.9rem;color:#8ba298}.position-dates b{color:#e5ece8;font-weight:600}
 .profile-trade.position.open{border-color:rgba(195,248,92,.28)}
 .removed-entries{margin-top:1.25rem}.removed-entries summary{cursor:pointer;color:#8ba298;font-size:.9rem;padding:.5rem 0}.removed-entries .profile-trade{opacity:.75;margin-top:.6rem}
+
+.buy-in-status{display:flex;flex-direction:column;gap:4px;margin:6px 0;font-size:.85rem;line-height:1.4}

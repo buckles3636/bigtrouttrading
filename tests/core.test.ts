@@ -24,3 +24,21 @@ test('withdrawn cash remains prize assets and prevents a false rebuy trigger',()
 test('rebuy threshold uses total equity plus retained withdrawals',()=>{const p=calculate([initial,e({type:'fee',amount:'85',note:''})]);assert.equal(p.prizeValue,'15');assert.equal(p.rebuyRequired,true);});
 test('Voiding a mistaken trade reverses its cash, fee and holding effects',()=>{const t={...trade('2','10','1'),voidedAt:new Date().toISOString(),voidReason:'Wrong quantity'};const p=calculate([initial,t],marks('12'));assert.equal(p.cash,'100');assert.equal(p.fees,'0');assert.equal(p.holdings.length,0);assert.equal(p.profit,'0');});
 test('Voiding an earlier buy preserves subsequent trades including short exposure',()=>{const t={...trade('2','10'),voidedAt:new Date().toISOString()};const p=calculate([initial,t,trade('-1','12')],marks('12'));assert.equal(p.holdings[0].quantity,'-1');assert.equal(p.equity,'100');});
+
+test('buy-in numbers count recorded contributions, not dollar multiples or withdrawn returns',()=>{
+ const rebuy=e({type:'rebuy',amount:'85',note:''});
+ assert.equal(calculate([initial]).buyInNumber,1);
+ const p=calculate([initial,e({type:'fee',amount:'85',note:''}),rebuy]);
+ assert.equal(p.buyInNumber,2);assert.equal(p.capital,'185');assert.equal(p.rebuyRequired,false);assert.equal(p.rebuyAmount,null);
+ assert.equal(calculate([initial,{...rebuy,voidedAt:new Date().toISOString()}]).buyInNumber,1);
+ assert.equal(calculate([initial,e({type:'withdrawal',amount:'20',note:''}),e({type:'return',amount:'20',note:''})]).buyInNumber,1);
+ assert.equal(calculate([initial,rebuy,rebuy]).buyInNumber,3);
+});
+test('rebuy amount restores total competition value to exactly 100 only below 20 with fresh marks',()=>{
+ assert.equal(calculate([initial,e({type:'fee',amount:'80',note:''})]).rebuyRequired,false);
+ const p=calculate([initial,e({type:'fee',amount:'85',note:''}),e({type:'withdrawal',amount:'5',note:''})]);
+ assert.equal(p.rebuyAmount,'85');assert.equal(p.rebuyRequired,true);
+ const missing=calculate([initial,trade('1','95')]);assert.equal(missing.rebuyRequired,null);assert.equal(missing.rebuyAmount,null);
+ const stale=calculate([initial,trade('1','95')],{A:{price:'1',asOf:'2020-01-01T00:00:00Z',source:'test',quality:'manual'}});
+ assert.equal(stale.rebuyRequired,null);assert.equal(stale.rebuyAmount,null);
+});
