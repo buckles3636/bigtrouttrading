@@ -11,7 +11,7 @@ COPY package*.json ./
 COPY server ./server
 COPY shared ./shared
 COPY docs/RULES.md docs/RULES-original.md ./docs/
-COPY scripts/admin.ts scripts/migrate.ts scripts/check-alpaca.ts ./scripts/
+COPY scripts/admin.ts scripts/migrate.ts scripts/check-alpaca.ts scripts/backfill-rebuys.ts ./scripts/
 USER node
 EXPOSE 8100
 CMD ["node","server/index.ts"]

@@ -2,7 +2,7 @@
 """Run explicit owner-only migrations/admin commands without giving the API DDL rights."""
 import argparse,os,subprocess
 from pathlib import Path
-p=argparse.ArgumentParser();p.add_argument('--sandbox',action='store_true');p.add_argument('action',choices=['migrate','admin']);p.add_argument('arguments',nargs='*');a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--sandbox',action='store_true');p.add_argument('action',choices=['migrate','admin','backfill-rebuys']);p.add_argument('arguments',nargs='*');a=p.parse_args()
 root=Path(__file__).resolve().parent.parent
 private=dict(line.split('=',1) for line in (root/('.dev.env' if a.sandbox else '.env')).read_text().splitlines() if '=' in line and not line.lstrip().startswith('#'))
 owner='bigtrout_dev' if a.sandbox else 'bigtrout';project='bigtrout-dev' if a.sandbox else 'bigtrout'

@@ -41,7 +41,7 @@ GRANT UPDATE(used_at) ON password_resets TO trout_api;
 GRANT DELETE ON sessions TO trout_api;
 GRANT SELECT(id) ON users TO trout_worker;
 GRANT SELECT ON events,quotes,snapshots TO trout_worker;
-GRANT INSERT ON quotes,snapshots TO trout_worker;
+GRANT INSERT ON quotes,snapshots,events TO trout_worker;
 GRANT SELECT(expires_at),DELETE ON sessions,password_resets TO trout_worker;
 GRANT USAGE ON SEQUENCE snapshots_id_seq,quotes_id_seq TO trout_api,trout_worker;
 COMMIT;

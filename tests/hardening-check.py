@@ -52,7 +52,7 @@ assert any(h['equity']=='10000' for h in history)
 assert any(h['equity'] is None for h in history)
 assert any(h['stale'] for h in history)
 assert set(board)=={'portfolios','serverTime','sandbox'}
-for p in board['portfolios']:assert set(p)=={'id','name','buyInNumber','rebuyRequired','rebuyAmount','holdings','history'}
+for p in board['portfolios']:assert set(p)=={'id','name','equity','profit','rebuys','buyInNumber','holdings','history'}
 etag=next(v for k,v in headers.items() if k.lower()=='etag')
 assert a.call('public-board',headers={'If-None-Match':etag})[0]==304
 # Old short passwords get a reset flow only after successful verification.

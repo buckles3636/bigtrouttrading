@@ -1,3 +1,4 @@
+import {automaticRebuy} from './rebuy.ts';
 import {publicProfile} from './public-profile.ts';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
@@ -91,7 +92,7 @@ app.post('/api/logout',async(req,reply)=>{const token=req.cookies[environment.co
 // Public projection contains only fields explicitly approved for public display.
 app.get('/api/public-board',async(req,reply)=>{
  const {portfolios,serverTime}=await boardCache.get();
- return conditionalJSON(req,reply,{portfolios:portfolios.map(p=>({id:p.id,name:p.name,buyInNumber:p.buyInNumber,rebuyRequired:p.rebuyRequired,rebuyAmount:p.rebuyAmount,holdings:p.holdings.map((h:any,index:number)=>({instrument:{id:String(index),label:h.instrument.label,kind:h.instrument.kind,outcome:h.instrument.outcome},quantity:h.quantity})),history:p.history.map(({at,equity,stale}:any)=>({at,equity,stale}))})),serverTime,sandbox:environment.sandbox});
+ return conditionalJSON(req,reply,{portfolios:portfolios.map(p=>({id:p.id,name:p.name,equity:p.equity,profit:p.profit,rebuys:p.rebuys,buyInNumber:p.buyInNumber,holdings:p.holdings.map((h:any,index:number)=>({instrument:{id:String(index),label:h.instrument.label,kind:h.instrument.kind,outcome:h.instrument.outcome},quantity:h.quantity})),history:p.history.map(({at,equity,stale}:any)=>({at,equity,stale}))})),serverTime,sandbox:environment.sandbox});
 });
 app.get('/api/public-profiles/:id',async(req,reply)=>{
  const {books,all}=await boardCache.get();
@@ -130,10 +131,17 @@ app.post('/api/events',async(req,reply)=>{
  if(existing.rowCount){await client.query('ROLLBACK');if(JSON.stringify(existing.rows[0].data)!==JSON.stringify(JSON.parse(JSON.stringify(data)))){ // Compare canonical jsonb in SQL below.
  const same=await db.query('SELECT $1::jsonb=$2::jsonb AS same',[existing.rows[0].data,data]);if(!same.rows[0].same)return reply.code(409).send({error:'Request ID already used for a different entry'});
  }return {id:existing.rows[0].id};}
+ if(data.type==='rebuy'){await client.query('ROLLBACK');return reply.code(400).send({error:'Rebuys are recorded automatically when total competition value falls below $20. Do not enter another deposit.'});}
  const all=(await client.query('SELECT id,user_id AS "userId",published_at AS "publishedAt",voided_at AS "voidedAt",data FROM events ORDER BY published_at,id')).rows as Event[];
  if(data.type==='trade')for(const e of all)if(e.data.type==='trade'&&e.data.instrument.id===data.instrument.id&&instrumentKey(e.data.instrument)!==instrumentKey(data.instrument)){await client.query('ROLLBACK');return reply.code(400).send({error:'Instrument ID already has different contract details'});}
- try{checkLeverageLimit(all.filter(e=>e.userId===me.id),data,await quotes(client));calculate([...all.filter(e=>e.userId===me.id),{id:'pending',userId:me.id,publishedAt:new Date().toISOString(),data}]);}catch(e){await client.query('ROLLBACK');return reply.code(400).send({error:(e as Error).message});}
- const id=randomUUID();await client.query('INSERT INTO events(id,user_id,request_id,data) VALUES($1,$2,$3,$4)',[id,me.id,requestId,data]);await client.query('COMMIT');return {id};
+ const own=all.filter(e=>e.userId===me.id),marks=await quotes(client);
+ await automaticRebuy(client,me.id,own,marks);
+ try{checkLeverageLimit(own,data,marks);calculate([...own,{id:'pending',userId:me.id,publishedAt:new Date().toISOString(),data}]);}catch(e){await client.query('ROLLBACK');return reply.code(400).send({error:(e as Error).message});}
+ const id=randomUUID();await client.query('INSERT INTO events(id,user_id,request_id,data) VALUES($1,$2,$3,$4)',[id,me.id,requestId,data]);
+ own.push({id,userId:me.id,publishedAt:new Date().toISOString(),data});
+ const p=await automaticRebuy(client,me.id,own,marks);
+ await client.query('INSERT INTO snapshots(user_id,at,equity,profit,stale) VALUES($1,clock_timestamp(),$2,$3,$4)',[me.id,p.equity,p.profit,p.holdings.some(h=>h.stale)]);
+ await client.query('COMMIT');boardCache.clear();return {id};
  }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 });
 app.post('/api/void-trade',async(req,reply)=>{
@@ -147,7 +155,7 @@ app.post('/api/void-trade',async(req,reply)=>{
   if(target.voided_at){await c.query('ROLLBACK');return {ok:true};}
   await c.query('UPDATE events SET voided_at=clock_timestamp(),void_reason=$2 WHERE id=$1',[b.id,b.reason]);
   const all=(await c.query('SELECT id,user_id AS "userId",published_at AS "publishedAt",voided_at AS "voidedAt",data FROM events WHERE user_id=$1 ORDER BY published_at,id',[me.id])).rows;
-  let p;try{p=calculate(all,await quotes(c));}catch{await c.query('ROLLBACK');return reply.code(409).send({error:'This trade affects later cash activity. Ask the administrator to review the correction.'});}
+  let p;try{p=await automaticRebuy(c,me.id,all,await quotes(c));}catch{await c.query('ROLLBACK');return reply.code(409).send({error:'This trade affects later cash activity. Ask the administrator to review the correction.'});}
   await c.query('INSERT INTO snapshots(user_id,at,equity,profit,stale) VALUES($1,clock_timestamp(),$2,$3,$4)',[me.id,p.equity,p.profit,p.holdings.some(h=>h.stale)]);
   await c.query('COMMIT');return {ok:true};
  }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}

@@ -1,7 +1,7 @@
 import {writeFile} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 import {db,events,quotes} from './db.ts';
-import {calculate} from './ledger.ts';
+import {automaticRebuy} from './rebuy.ts';
 import {environment} from './environment.ts';
 import {schedule} from './rules.ts';
 import {groupEvents} from './board.ts';
@@ -22,7 +22,7 @@ async function tick(){
   // Use this connection for all locked reads, avoiding pool starvation.
   const current=groupEvents(await events(c)),marks=await quotes(c),users=(await c.query('SELECT id FROM users')).rows;
   for(const u of users){
-   const p=calculate(current.get(u.id)||[],marks),stale=p.holdings.some(h=>h.stale);
+   const p=await automaticRebuy(c,u.id,current.get(u.id)||[],marks),stale=p.holdings.some(h=>h.stale);
    await c.query(`INSERT INTO snapshots(user_id,at,equity,profit,stale)
     SELECT $1,clock_timestamp(),$2,$3,$4 WHERE NOT EXISTS(
      SELECT 1 FROM (SELECT equity,profit,stale,at FROM snapshots WHERE user_id=$1 ORDER BY at DESC,id DESC LIMIT 1) s

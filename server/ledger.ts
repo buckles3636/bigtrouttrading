@@ -57,7 +57,7 @@ export function quoteStale(i:Instrument,quote:Quote|undefined,now:number){
 }
 export function instrumentKey(i:Instrument){return JSON.stringify([i.id,i.kind,i.multiplier,i.currency,i.provider,i.providerId,i.outcome??'',i.expiry??'',i.strike??'',i.optionType??'']);}
 export function calculate(events:Event[],quotes:Record<string,Quote>={},now=Date.now()){
- let cash=new Decimal(0),capital=new Decimal(0),withdrawn=new Decimal(0),fees=new Decimal(0),initials=0,rebuys=0;
+ let cash=new Decimal(0),capital=new Decimal(0),withdrawn=new Decimal(0),fees=new Decimal(0),initials=0,rebuys=0,rebuyTotal=new Decimal(0);
  const positions=new Map<string,{instrument:Instrument;quantity:Decimal;cost:Decimal;realized:Decimal;margin:Decimal}>();
  for(const {data:e} of events.filter(e=>!e.voidedAt)){
   if(e.type==='trade'){
@@ -87,7 +87,7 @@ export function calculate(events:Event[],quotes:Record<string,Quote>={},now=Date
   }else{
    const amount=new Decimal(e.amount);
    if(e.type==='initial'){if(++initials>1||!amount.eq(100))throw new Error('Exactly one initial $100 contribution is allowed');cash=cash.plus(amount);capital=capital.plus(amount);}
-   if(e.type==='rebuy'){rebuys++;cash=cash.plus(amount);capital=capital.plus(amount);}
+   if(e.type==='rebuy'){rebuys++;rebuyTotal=rebuyTotal.plus(amount);cash=cash.plus(amount);capital=capital.plus(amount);}
    if(e.type==='withdrawal'){cash=cash.minus(amount);withdrawn=withdrawn.plus(amount);}
    if(e.type==='return'){if(amount.gt(withdrawn))throw new Error('Return exceeds competition money withdrawn');cash=cash.plus(amount);withdrawn=withdrawn.minus(amount);}
    if(e.type==='funding')cash=cash.plus(amount);
@@ -119,7 +119,7 @@ export function calculate(events:Event[],quotes:Record<string,Quote>={},now=Date
  const committedMargin=[...positions.values()].reduce((sum,p)=>sum.plus(p.margin),new Decimal(0));
  const grossNotional=holdings.every(h=>h.notional!==null)?holdings.reduce((sum,h)=>sum.plus(h.notional!),new Decimal(0)):null;
  const rebuyRequired=complete&&holdings.every(h=>!h.stale)?marked.plus(withdrawn).lt(20):null;
- return {buyInNumber:initials+rebuys,rebuyAmount:rebuyRequired===true?new Decimal(100).minus(marked.plus(withdrawn)).toString():null,settled,committedMargin:committedMargin.toString(),uncommittedCash:cash.minus(committedMargin).toString(),grossNotional:grossNotional?.toString()??null,cash:cash.toString(),capital:capital.toString(),withdrawn:withdrawn.toString(),fees:fees.toString(),equity:complete?marked.toString():null,prizeValue:complete?marked.plus(withdrawn).toString():null,rebuyRequired,profit:complete?marked.plus(withdrawn).minus(capital).toString():null,holdings,complete,provisional:true};
+ return {rebuyTotal:rebuyTotal.toString(),rebuys,buyInNumber:initials+rebuys,rebuyAmount:rebuyRequired===true?new Decimal(100).minus(marked.plus(withdrawn)).toString():null,settled,committedMargin:committedMargin.toString(),uncommittedCash:cash.minus(committedMargin).toString(),grossNotional:grossNotional?.toString()??null,cash:cash.toString(),capital:capital.toString(),withdrawn:withdrawn.toString(),fees:fees.toString(),equity:complete?marked.toString():null,prizeValue:complete?marked.plus(withdrawn).toString():null,rebuyRequired,profit:complete?marked.plus(withdrawn).minus(capital).toString():null,holdings,complete,provisional:true};
 }
 
 // Display values for each reported trade, replayed with the same average-cost rules as calculate():
