@@ -92,7 +92,7 @@ app.post('/api/logout',async(req,reply)=>{const token=req.cookies[environment.co
 // Public projection contains only fields explicitly approved for public display.
 app.get('/api/public-board',async(req,reply)=>{
  const {portfolios,serverTime}=await boardCache.get();
- return conditionalJSON(req,reply,{portfolios:portfolios.map(p=>({id:p.id,name:p.name,equity:p.equity,profit:p.profit,rebuys:p.rebuys,buyInNumber:p.buyInNumber,holdings:p.holdings.map((h:any,index:number)=>({instrument:{id:String(index),label:h.instrument.label,kind:h.instrument.kind,outcome:h.instrument.outcome},quantity:h.quantity})),history:p.history.map(({at,equity,stale}:any)=>({at,equity,stale}))})),serverTime,sandbox:environment.sandbox});
+ return conditionalJSON(req,reply,{portfolios:portfolios.map(p=>({id:p.id,name:p.name,equity:p.equity,uncommittedCash:p.uncommittedCash,invested:p.invested,prizeValue:p.prizeValue,profit:p.profit,rebuys:p.rebuys,buyInNumber:p.buyInNumber,holdings:p.holdings.map((h:any,index:number)=>({instrument:{id:String(index),label:h.instrument.label,kind:h.instrument.kind,outcome:h.instrument.outcome},quantity:h.quantity})),history:p.history.map(({at,equity,stale}:any)=>({at,equity,stale}))})),serverTime,sandbox:environment.sandbox});
 });
 app.get('/api/public-profiles/:id',async(req,reply)=>{
  const {books,all}=await boardCache.get();

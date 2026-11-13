@@ -54,3 +54,5 @@
 .removed-entries{margin-top:1.25rem}.removed-entries summary{cursor:pointer;color:#8ba298;font-size:.9rem;padding:.5rem 0}.removed-entries .profile-trade{opacity:.75;margin-top:.6rem}
 
 .buy-in-status{display:flex;flex-direction:column;gap:4px;margin:6px 0;font-size:.85rem;line-height:1.4}
+.allocation{margin:2px 0 4px;max-width:420px}.allocation-bar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:#0a1711;border:1px solid var(--line)}.allocation-bar i{display:block;height:100%;width:0;border-radius:0}.allocation i.allocation-invested{background:var(--green)}.allocation i.allocation-cash{background:#5b8fa8}.allocation-legend{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:5px;font-size:.8rem}.allocation-legend span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}.allocation-legend span>i{width:9px;height:9px;border-radius:2px;flex-shrink:0}.allocation-legend em{font-style:normal;color:var(--muted)}
+.buying-power{color:#cfe0d6}.buying-power b{color:#e5ece8}
