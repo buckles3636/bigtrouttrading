@@ -25,7 +25,7 @@ while True:
  cursor=page['nextCursor']
  if not cursor:break
 assert seen==expected and len(seen)==121 and removed==1 and pages==3
-for path,status in [('public-profiles/not-a-uuid',400),('public-profiles/'+str(uuid.uuid4()),404),('public-profiles/'+marlow+'?before='+seen[0],400),('pond',401),('tax',401)]:
+for path,status in [('public-profiles/not-a-uuid',400),('public-profiles/'+str(uuid.uuid4()),404),('public-profiles/'+marlow+'?before='+seen[0],400),('tax',401)]:
  try:get(path);raise AssertionError(path)
  except urllib.error.HTTPError as e:assert e.code==status,(path,e.code)
 print('Public profiles passed: 121 trades over 3 pages, sub-millisecond cursor ordering, correction retention, user separation, private-field exclusion and private-route rejection')

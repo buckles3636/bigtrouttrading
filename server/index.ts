@@ -108,9 +108,12 @@ app.get('/api/public-profiles/:id/history',async(req,reply)=>{
  return conditionalJSON(req,reply,{range,history:await playerHistory(id,range),serverTime:new Date().toISOString()});
 });
 app.get('/api/pond',async(req,reply)=>{
- const me=await user(req);if(!me)return reply.code(401).send({error:'Sign in to enter the pond'});
+ // Owner decision 2026-11-13: logged-out visitors see everything participants see about portfolios and the tape;
+ // only personal fields (me, rules acceptance, admin backup status) and trading require sign-in.
+ const me=await user(req);
  const {all,portfolios,books,serverTime}=await boardCache.get();
- const tape=all.filter((e,i)=>i>=all.length-200||e.userId===me.id).reverse();
+ const tape=all.filter((e,i)=>i>=all.length-200||e.userId===me?.id).reverse();
+ if(!me)return conditionalJSON(req,reply,{me:null,sandbox:environment.sandbox,needsRulesAcceptance:false,alpacaConfigured:false,timezone:schedule.timezone,schedule,scoringStatus:'Pre-tax standings; actual tax reconciled at final roundup',portfolios,tape,tapeValues:Object.fromEntries(tape.map(e=>[e.id,books.get(e.userId)?.values[e.id]??null]).filter(([,v])=>v)),serverTime});
  const tapeValues=Object.fromEntries(tape.map(e=>[e.id,books.get(e.userId)?.values[e.id]??null]).filter(([,v])=>v));
  return conditionalJSON(req,reply,{me,...(me.role==='admin'&&!environment.sandbox?{backup:backupStatus()}:{}),sandbox:environment.sandbox,needsRulesAcceptance:me.rules_version!==rulesVersion,alpacaConfigured,timezone:schedule.timezone,schedule,scoringStatus:'Pre-tax standings; actual tax reconciled at final roundup',portfolios,tape,tapeValues,serverTime});
 });
