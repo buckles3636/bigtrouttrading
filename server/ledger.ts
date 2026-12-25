@@ -10,6 +10,8 @@ export const instrumentSchema=z.object({
  provider:z.enum(['manual','coinbase','kalshi','alpaca','coinbase_futures']).default('manual'),providerId:z.string().max(180).default(''),
  outcome:z.enum(['yes','no']).optional(),expiry:z.string().date().optional(),strike:positive.optional(),optionType:z.enum(['call','put']).optional(),
 }).superRefine((v,c)=>{
+ // A Kalshi link saved as a manual item never gets a price or settlement, which blanks the player's whole total.
+ if(v.provider==='manual'&&/kalshi\.com/i.test(v.id+' '+v.label))c.addIssue({code:'custom',message:'This is a Kalshi link. Set Instrument type to prediction and Price feed to Kalshi contract, then load the link so the bet is priced and settles automatically.'});
  if(v.kind==='option'&&(!v.expiry||!v.strike||!v.optionType))c.addIssue({code:'custom',message:'Options require expiry, strike and call/put'});
  if(v.kind==='prediction'&&!v.outcome)c.addIssue({code:'custom',message:'Prediction contracts require an outcome'});
  if(v.provider==='coinbase'&&(v.kind!=='crypto'||! /^[A-Z0-9]{1,30}-USD$/.test(v.providerId)))c.addIssue({code:'custom',message:'Coinbase requires a crypto USD pair such as BTC-USD'});

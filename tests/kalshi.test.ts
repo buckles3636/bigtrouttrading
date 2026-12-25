@@ -60,3 +60,15 @@ test('Kalshi combo markets without a resting book are valued from their legs',as
  markets.COMBO.status='finalized';markets.COMBO.result='yes';
  assert.deepEqual(await kalshiQuote(inst('yes'),request),{price:'1',source:'Kalshi settlement'});
 });
+test('Kalshi links are rejected as manually priced items but allowed in notes and Kalshi contracts',async()=>{
+ const {eventSchema}=await import('../server/ledger.ts');
+ const trade=(instrument:any,note='')=>eventSchema.safeParse({type:'trade',instrument,quantity:'78.55',price:'0.636',platform:'Kalshi',executedAt:'2026-11-14T19:44:00.000Z',note});
+ const link='HTTPS://KALSHI.COM/MARKETS/KXLOLGAME/WORLDS-FINAL/KXLOLGAME-26NOV141400GENBL';
+ for(const extra of [{kind:'custom'},{kind:'prediction',outcome:'yes'}]){
+  const r=trade({id:'x:'+link,label:link,provider:'manual',...extra});
+  assert.equal(r.success,false);assert.match(r.error!.issues[0].message,/Kalshi link/);
+ }
+ const note='https://kalshi.com/markets/kxlolgame';
+ assert.ok(trade({id:'custom:manual:HOUSE',label:'HOUSE',kind:'custom',provider:'manual'},note).success);
+ assert.ok(trade({id:'kalshi:GAME-GEN:yes',label:'GAME-GEN',kind:'prediction',outcome:'yes',provider:'kalshi',providerId:'GAME-GEN'},note).success);
+});
