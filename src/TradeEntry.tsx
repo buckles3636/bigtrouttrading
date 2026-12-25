@@ -35,6 +35,9 @@ function attempt(work:()=>string){try{return work();}catch{return '';}}
 function Modal({title,intro,error,onClose,children}:{title:string;intro:string;error:string;onClose:()=>void;children:ReactNode}){
  return <div className="modal-backdrop"><section className="modal panel" role="dialog" aria-modal="true" aria-labelledby="entry-title"><div className="section-title"><h2 id="entry-title">{title}</h2><button className="quiet" onClick={onClose} aria-label="Close trade entry">✕</button></div><p className="muted">{intro}</p>{children}{error&&<p className="notice error entry-error" role="alert">{error}</p>}</section></div>;
 }
+function KalshiHelp(){
+ return <details className="kalshi-help"><summary>How do I find my contracts and price in Kalshi?</summary><ol><li>Open your Portfolio in Kalshi and go to History (your trade history).</li><li>Tap the trade you’re recording.</li><li>Copy the number of contracts and the price per contract into this form.</li></ol><p>There’s no separate fee box. To count Kalshi’s fee, use total cost ÷ contracts as the price.</p></details>;
+}
 function Choice({label,value,options,onChange}:{label:string;value:string;options:[string,string][];onChange:(v:string)=>void}){
  return <div className="segmented entry-choice" role="group" aria-label={label}>{options.map(([v,text])=><button type="button" key={v} className={v===value?'active':''} aria-pressed={v===value} onClick={()=>onChange(v)}>{text}</button>)}</div>;
 }
@@ -43,21 +46,21 @@ function Platform({value,onChange}:{value:string;onChange:(v:string)=>void}){
  return <><label>Platform<select required value={other?'other':value} onChange={e=>{const o=e.target.value==='other';setOther(o);onChange(o?'':e.target.value);}}><option value="">Choose…</option>{platforms.map(p=><option key={p}>{p}</option>)}<option value="other">Other…</option></select></label>
   {other&&<label>Platform name<input required maxLength={80} value={value} onChange={e=>onChange(e.target.value)}/></label>}</>;
 }
-type Extra={fee:string;time:string;note:string};
+type Extra={time:string;note:string};
 function Details({extra,onChange,children}:{extra:Extra;onChange:(e:Extra)=>void;children?:ReactNode}){
- return <details className="entry-details"><summary>Fee, time and notes <span className="muted">(optional)</span></summary>{children}
-  <div className="form-grid"><label>Fees (USD)<input inputMode="decimal" value={extra.fee} placeholder="0" onChange={e=>onChange({...extra,fee:e.target.value})}/></label><label>Execution time<input type="datetime-local" required value={extra.time} onChange={e=>onChange({...extra,time:e.target.value})}/></label></div>
+ return <details className="entry-details"><summary>Time and notes <span className="muted">(optional)</span></summary>{children}
+  <label>Execution time<input type="datetime-local" required value={extra.time} onChange={e=>onChange({...extra,time:e.target.value})}/></label>
   <label>Notes<textarea maxLength={1000} value={extra.note} onChange={e=>onChange({...extra,note:e.target.value})} placeholder="Useful details for everyone following the trade"/></label></details>;
 }
-const extraFields=(x:Extra)=>({fee:x.fee.trim()?parseAmount(x.fee,'fee').toFixed():'0',executedAt:new Date(x.time).toISOString()});
+const extraFields=(x:Extra)=>({fee:'0',executedAt:new Date(x.time).toISOString()});
 
 export type Holding={instrument:any;quantity:string;averageEntry:string;quote:{price:string}|null;stale:boolean};
 // Close (part of) an open position with everything already filled in.
 export function ClosePosition({api,base,holding,platform:lastPlatform,onClose,onSaved}:Common&{holding:Holding;platform:string}){
  const i=holding.instrument,short=Number(holding.quantity)<0,all=new Decimal(holding.quantity).abs().toFixed(),prediction=i.kind==='prediction';
- const [quantity,setQuantity]=useState(all),[price,setPrice]=useState(holding.quote?.price??''),[platform,setPlatform]=useState(lastPlatform),[extra,setExtra]=useState<Extra>({fee:'',time:localNow(),note:''}),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [quantity,setQuantity]=useState(all),[price,setPrice]=useState(holding.quote?.price??''),[platform,setPlatform]=useState(lastPlatform),[extra,setExtra]=useState<Extra>({time:localNow(),note:''}),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const preview=attempt(()=>{const p=parsePrice(price,i.kind),q=new Decimal(closingQuantity(holding.quantity,quantity)).abs(),pnl=new Decimal(p).minus(holding.averageEntry).mul(q).mul(i.multiplier).mul(short?-1:1);
-  return `${short?'Buy back':'Sell'} ${q.toFixed()} at ${prediction?cents(p):usd(p)}${i.kind==='perp'?'':` = ${usd(q.mul(p).mul(i.multiplier))}`} · ${pnl.isNegative()?'loss':'gain'} ${usd(pnl.abs())} before fees`;});
+  return `${short?'Buy back':'Sell'} ${q.toFixed()} at ${prediction?cents(p):usd(p)}${i.kind==='perp'?'':` = ${usd(q.mul(p).mul(i.multiplier))}`} · ${pnl.isNegative()?'loss':'gain'} ${usd(pnl.abs())}`;});
  async function submit(e:FormEvent){e.preventDefault();setBusy(true);setError('');try{
   await publish(api,base,{type:'trade',instrument:i,quantity:closingQuantity(holding.quantity,quantity),price:parsePrice(price,i.kind),platform:platform.trim(),note:extra.note,...extraFields(extra)});
   await onSaved();
@@ -65,6 +68,7 @@ export function ClosePosition({api,base,holding,platform:lastPlatform,onClose,on
  return <Modal title={short?'Cover this short':'Sell this position'} intro={`${i.label}${i.outcome?` · ${i.outcome.toUpperCase()}`:''}`} error={error} onClose={onClose}><form onSubmit={submit}>
   <div className="form-grid"><label>Quantity<input required inputMode="decimal" value={quantity} onChange={e=>setQuantity(e.target.value)}/></label><label>{prediction?'Price per contract (64 or 0.64 = 64¢)':'Price you got (USD)'}<input required inputMode="decimal" value={price} onChange={e=>setPrice(e.target.value)}/></label></div>
   <p className="fine"><button type="button" className="quiet" onClick={()=>setQuantity(all)}>All {all}</button>{holding.quote?`Price filled in from the ${holding.stale?'last known':'latest'} quote. Change it to what you actually got.`:'No live price. Enter what you actually got.'}</p>
+  {prediction&&<KalshiHelp/>}
   <Platform value={platform} onChange={setPlatform}/><Details extra={extra} onChange={setExtra}/>
   <p className="entry-preview" role="status">{preview||'Enter the quantity and price.'}</p>
   <button className="primary" disabled={busy}>{busy?'Publishing…':short?'Publish cover →':'Publish sale →'}</button></form></Modal>;
@@ -74,7 +78,7 @@ export function TradeEntry({api,base,alpaca,holdings,onClose,onSaved}:Common&{al
  const savedKind=recall(base+'trout_kind'),firstKind=kinds.some(k=>k[0]===savedKind)?savedKind:'prediction';
  const platformFor=(k:string)=>recall(base+'trout_platform_'+k)||(k==='prediction'?'Kalshi':k==='crypto'||k==='perp'?'Coinbase':'');
  const [activity,setActivity]=useState('trade'),[kind,setKind]=useState(firstKind),[feed,setFeed]=useState(feedFor(firstKind,alpaca)),[side,setSide]=useState('buy'),[symbol,setSymbol]=useState(''),[outcome,setOutcome]=useState('yes');
- const [price,setPrice]=useState(''),[priceEdited,setPriceEdited]=useState(false),[mode,setMode]=useState('dollars'),[amount,setAmount]=useState(''),[platform,setPlatform]=useState(platformFor(firstKind)),[extra,setExtra]=useState<Extra>({fee:'',time:localNow(),note:''});
+ const [price,setPrice]=useState(''),[priceEdited,setPriceEdited]=useState(false),[mode,setMode]=useState('units'),[amount,setAmount]=useState(''),[platform,setPlatform]=useState(platformFor(firstKind)),[extra,setExtra]=useState<Extra>({time:localNow(),note:''});
  const [option,setOption]=useState({expiry:'',strike:'',type:'call',multiplier:'100'}),[leverage,setLeverage]=useState('10'),[margin,setMargin]=useState(''),[products,setProducts]=useState<any[]>([]);
  const [link,setLink]=useState(''),[markets,setMarkets]=useState<KalshiMarket[]>([]),[loading,setLoading]=useState(false),[choice,setChoice]=useState('');
  const [cashType,setCashType]=useState('withdrawal'),[cash,setCash]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -129,7 +133,7 @@ export function TradeEntry({api,base,alpaca,holdings,onClose,onSaved}:Common&{al
  }catch(e){setError((e as Error).message);setBusy(false);}}
  return <Modal title="Put it on the tape." intro="Selling something you already hold? Use Sell under My positions." error={error} onClose={onClose}><form onSubmit={submit}>
   <Choice label="Activity" value={activity} options={[['trade','Trade'],['cash','Cash movement']]} onChange={setActivity}/>
-  {activity==='cash'?<><div className="form-grid"><label>Type<select value={cashType} onChange={e=>setCashType(e.target.value)}><option value="withdrawal">Withdrawal</option><option value="return">Return withdrawn competition money</option><option value="fee">Fee</option><option value="income">Income</option><option value="funding">Funding</option></select></label>
+  {activity==='cash'?<><div className="form-grid"><label>Type<select value={cashType} onChange={e=>setCashType(e.target.value)}><option value="withdrawal">Withdrawal</option><option value="return">Return withdrawn competition money</option><option value="income">Income</option><option value="funding">Funding</option></select></label>
    <label>{cashType==='funding'?'Funding (USD: negative paid, positive received)':'Amount (USD)'}<input required inputMode={cashType==='funding'?'text':'decimal'} value={cash} onChange={e=>setCash(e.target.value)}/></label></div>
    <label>Notes<textarea required={cashType==='funding'} minLength={cashType==='funding'?3:undefined} maxLength={1000} value={extra.note} onChange={e=>setExtra({...extra,note:e.target.value})}/></label></>:<>
   <label>What did you trade?<select value={kind} onChange={e=>pickKind(e.target.value)}>{kinds.map(([v,text])=><option key={v} value={v}>{text}</option>)}</select></label>
@@ -143,6 +147,7 @@ export function TradeEntry({api,base,alpaca,holdings,onClose,onSaved}:Common&{al
   <Choice label="Side" value={side} options={[['buy','Buy'],['sell','Sell / short']]} onChange={pickSide}/>
   <div className="form-grid"><label>{kind==='prediction'?'Price (64 or 0.64 = 64¢)':kind==='perp'?'Underlying price on Coinbase':'Price per unit (USD)'}<input required inputMode="decimal" value={price} onChange={e=>{setPrice(e.target.value);setPriceEdited(!!e.target.value);}}/></label>
    <label>{dollars?(side==='buy'?'Dollars spent':'Dollars received'):`Number of ${unit}`}<input required inputMode="decimal" value={amount} onChange={e=>setAmount(e.target.value)} placeholder={dollars?'$50':''}/></label></div>
+  {kind==='prediction'&&<KalshiHelp/>}
   {!['option','perp'].includes(kind)&&<p className="fine"><button type="button" className="quiet" onClick={()=>{setMode(dollars?'units':'dollars');setAmount('');}}>{dollars?`Enter ${unit} instead`:'Enter dollars instead'}</button></p>}
   {kind==='perp'&&<><div className="form-grid"><label>Entry leverage<input required inputMode="decimal" value={leverage} onChange={e=>setLeverage(e.target.value)}/></label><label>Margin (USD, optional)<input inputMode="decimal" value={margin} onChange={e=>setMargin(e.target.value)} placeholder="Estimated from leverage"/></label></div><p className="fine">Required position margin (notional ÷ effective leverage) must be strictly less than your total competition portfolio value. Position value is unrealized P&amp;L, not notional. Record funding separately as a cash movement.</p></>}
   <Platform key={kind} value={platform} onChange={setPlatform}/>

@@ -18,7 +18,7 @@ const alpacaConfigured=process.env.ALPACA_CONFIGURED==='true';
 import {checkLeverageLimit} from './leverage-rule.ts';
 import {futuresProducts,futuresProduct} from './coinbase-futures.ts';
 import {resolveKalshi} from './kalshi.ts';
-import {rulesText,rulesVersion,schedule} from './rules.ts';
+import {hasConsent,rulesText,rulesVersion,schedule} from './rules.ts';
 import {passwordSchema,needsConsent,installLimits,passwordWork} from './security.ts';
 import {boardCache,playerHistory,historyRanges} from './board.ts';
 import {backupStatus} from './backup-status.ts';
@@ -33,7 +33,7 @@ await installLimits(app,{secret:process.env.RATE_LIMIT_SECRET||'',cookieName:env
 app.addHook('onSend',async(_req,reply)=>{if(_req.method==='POST'&&reply.statusCode<300&&['/api/register','/api/events','/api/void-trade','/api/marks'].includes(_req.routeOptions.url||''))boardCache.clear();reply.header('Cache-Control','no-store');reply.header('X-Content-Type-Options','nosniff');reply.header('Referrer-Policy','same-origin');reply.header('Content-Security-Policy',"default-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");});
 app.addHook('preHandler',async(req,reply)=>{
  if(req.method!=='GET'&&req.method!=='HEAD'&&!allowedOrigins.has(req.headers.origin||''))return reply.code(403).send({error:'Request origin not allowed'});
- if(needsConsent(req)){const me=await user(req);if(me&&me.rules_version!==rulesVersion)return reply.code(409).send({error:'Read and accept the updated rules before continuing'});}
+ if(needsConsent(req)){const me=await user(req);if(me&&!hasConsent(me.rules_version))return reply.code(409).send({error:'Read and accept the updated rules before continuing'});}
 });
 app.setErrorHandler((error,_req,reply)=>{if(error instanceof z.ZodError)return reply.code(400).send({error:error.issues.map(i=>i.message).join('; ')});if((error as any).statusCode===429)return reply.code(429).send({error:'Too many attempts. Please wait a minute.'});app.log.error(error);const status=(error as any).statusCode;reply.code(status>=400&&status<500?status:status===503?503:500).send({error:status===503?'The pond is busy. Try again shortly.':'Request could not be completed'});});
 const userCache=new WeakMap<object,any>();
@@ -115,7 +115,7 @@ app.get('/api/pond',async(req,reply)=>{
  const tape=all.filter((e,i)=>i>=all.length-200||e.userId===me?.id).reverse();
  if(!me)return conditionalJSON(req,reply,{me:null,sandbox:environment.sandbox,needsRulesAcceptance:false,alpacaConfigured:false,timezone:schedule.timezone,schedule,scoringStatus:'Live standings',portfolios,tape,tapeValues:Object.fromEntries(tape.map(e=>[e.id,books.get(e.userId)?.values[e.id]??null]).filter(([,v])=>v)),serverTime});
  const tapeValues=Object.fromEntries(tape.map(e=>[e.id,books.get(e.userId)?.values[e.id]??null]).filter(([,v])=>v));
- return conditionalJSON(req,reply,{me,...(me.role==='admin'&&!environment.sandbox?{backup:backupStatus()}:{}),sandbox:environment.sandbox,needsRulesAcceptance:me.rules_version!==rulesVersion,alpacaConfigured,timezone:schedule.timezone,schedule,scoringStatus:'Live standings',portfolios,tape,tapeValues,serverTime});
+ return conditionalJSON(req,reply,{me,...(me.role==='admin'&&!environment.sandbox?{backup:backupStatus()}:{}),sandbox:environment.sandbox,needsRulesAcceptance:!hasConsent(me.rules_version),alpacaConfigured,timezone:schedule.timezone,schedule,scoringStatus:'Live standings',portfolios,tape,tapeValues,serverTime});
 });
 app.post('/api/events',async(req,reply)=>{
  const me=await user(req);if(!me)return reply.code(401).send({error:'Sign in first'});

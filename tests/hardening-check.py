@@ -28,6 +28,9 @@ assert a.call('register',body,{'Origin':'https://evil.invalid'})[0]==403
 assert a.call('register',body)[0]==200
 assert b.call('register',{**body,'name':'Marlow'})[0]==200
 me=a.call('pond')[1]['me']['id']
+sql(f"UPDATE users SET rules_version='deffd4c227c043e3a82ca58a31a225ebca49f5ec0e594461bce02fcb03a18c3c' WHERE id='{me}'")
+assert a.call('pond')[1]['needsRulesAcceptance'] is False
+assert a.call('marks?x=1',{})[0]==403 # Past the consent gate; refused only for not being an administrator.
 sql(f"UPDATE users SET rules_version='outdated' WHERE id='{me}'")
 entry={'requestId':str(uuid.uuid4()),'data':{'type':'fee','amount':'1','note':'Disposable test'}}
 for route in ['events?x=1','%65vents?x=1','marks?x=1','void-trade?x=1']:
