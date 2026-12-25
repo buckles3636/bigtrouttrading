@@ -30,7 +30,7 @@ assert b.call('register',{**body,'name':'Marlow'})[0]==200
 me=a.call('pond')[1]['me']['id']
 sql(f"UPDATE users SET rules_version='outdated' WHERE id='{me}'")
 entry={'requestId':str(uuid.uuid4()),'data':{'type':'fee','amount':'1','note':'Disposable test'}}
-for route in ['events?x=1','%65vents?x=1','marks?x=1','void-trade?x=1','tax?x=1']:
+for route in ['events?x=1','%65vents?x=1','marks?x=1','void-trade?x=1']:
  assert a.call(route,entry)[0]==409,route
 assert a.call('accept-rules',{'acceptedRules':True,'rulesVersion':rules['version']})[0]==200
 assert a.call('events',entry)[0]==200

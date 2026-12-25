@@ -1,83 +1,147 @@
-# Big Trout Trading Competition ($TROUT)
+# BIG TROUT TRADING COMPETITION ($TROUT)
 
 ## Competition Period
 
-The three-month competition runs from **September 29, 2026 at noon** to **December 29, 2026 at noon**, Central Time (`America/Chicago`), including daylight saving. The start is 17:00 UTC on September 29; the end is 18:00 UTC on December 29.
+The Big Trout Trading Competition runs for three months:
+
+Start: September 29, 2026 at 12:00 PM
+End: December 29, 2026 at 12:00 PM
+
+All participants use Central Time (America/Chicago), including daylight saving time. The start is 17:00 UTC on September 29 and the end is 18:00 UTC on December 29.
 
 ## 1. Starting Capital
 
-Each participant designates exactly $100 of their own money as competition capital.
+Each participant begins with exactly $100 of their own money designated as competition capital.
 
 ## 2. Objective
 
-The participant with the highest Net After-Tax Competition Profit at the deadline wins. The winner keeps their portfolio and receives every other participant's remaining Competition Portfolio Value.
+The winner is the participant with the highest Net Competition Profit at the end of the competition.
+
+The winner keeps their own portfolio and receives the remaining Competition Portfolio Value of every other participant.
 
 ## 3. Allowed Investments
 
-Participants may trade anything they can legally trade, including stocks, ETFs, options, cryptocurrency, prediction-market contracts, forex, futures, derivatives, short positions and leveraged positions. They may use multiple brokerages, exchanges, wallets or trading platforms.
+Anything the participant can legally trade is allowed.
 
-Margin and leverage must meet this limit:
+This includes, but is not limited to:
 
-**Position notional value ÷ effective leverage must be strictly less than your total Competition Portfolio Value.** Equality fails. With a $100 portfolio, a $1,000 position at 10× requires $100 and fails; a $900 position at 10× requires $90 and passes.
+- Stocks
+- ETFs
+- Options
+- Cryptocurrency
+- Prediction-market contracts
+- Forex
+- Futures
+- Derivatives
+- Short positions
+- Leveraged positions
 
-Apply the limit to the resulting position when opening, increasing or reversing it, not just the added trade. Compare required margin against Competition Portfolio Value immediately before the trade, including retained competition withdrawals. Recorded actual margin determines effective leverage and cannot bypass the limit. Later price movements do not force an existing position to close; reductions and closes remain allowed. Keep earlier trades in the audit history.
+Margin and leverage are allowed, subject to this limit:
 
-For supported Coinbase US perpetual futures, the site checks resulting recorded margin. New exposure uses stated entry leverage unless actual margin is supplied; reductions release existing margin in proportion. Automated opening/increase checks require fresh valuations of existing holdings. Other leveraged instruments require evidence-backed review under the same rule.
+**Position notional value ÷ effective leverage must be strictly less than your total Competition Portfolio Value.** Equality is not allowed. For example, with a $100 portfolio, a $1,000 position at 10× leverage requires $100 and fails this rule; a $900 position at 10× requires $90 and passes.
 
-## 4. Big Trout Tape: Immediate Trade Disclosure
+The limit applies to the resulting position whenever it is opened, increased, or reversed, not merely the additional trade. Compare the position’s required margin with total Competition Portfolio Value immediately before the trade, including retained competition withdrawals. An explicitly recorded margin amount determines effective leverage and cannot bypass the limit. Existing positions are not automatically closed for later price movements; reductions and closes remain allowed. Previously recorded trades remain in the audit history.
 
-Publish every investment or trading position to example.com immediately after execution. Include enough information to identify it:
+For supported Coinbase US perpetual futures, the site checks the resulting position’s recorded margin, using stated entry leverage for new exposure unless actual margin is supplied. Existing margin is released proportionally on reductions. Fresh valuations of existing holdings are required for the automated opening/increase check. Other leveraged instruments require evidence-backed review under the same rule.
+
+Participants may use multiple brokerage accounts, exchanges, wallets, or trading platforms.
+
+## 4. Big Trout Tape — Immediate Trade Disclosure
+
+Every investment or trading position must be published to example.com immediately after the trade is executed.
+
+The publication must contain enough information to identify the position, including:
 
 - Asset/instrument
-- Long/short direction, where applicable
+- Long or short direction, when applicable
 - Quantity or exposure
 - Entry price or cost basis
 
-Disclose trades after execution, not beforehand. Publish additions, material changes and reversals immediately after execution too.
+Trades are disclosed after execution, not announced beforehand.
 
-An undisclosed position cannot earn positive Competition Profit before disclosure. Its losses and fees still count against the participant.
+Adding to a position, materially changing a position, or reversing a position must also be published immediately after execution.
+
+An undisclosed position is not eligible to generate positive Competition Profit until it has been disclosed. Any losses and fees associated with an undisclosed position still count against the participant.
 
 ## 5. No Additional Capital
 
-After the start, participants may deposit outside money only when the $20 Rebuy Rule requires it. Referral bonuses, promotional credits, account-opening bonuses, gifts and other outside value cannot increase competition performance.
+Participants may not deposit additional outside money after the competition begins except when required by the $20 Rebuy Rule.
+
+Referral bonuses, promotional credits, account-opening bonuses, gifts, or other outside value cannot be used to increase a participant's competition performance.
 
 ## 6. Withdrawals
 
-Participants may withdraw competition money and later reinvest it. Keep qualifying withdrawals attributed to the participant in competition accounting and final performance; withdrawals cannot reduce reported losses or manipulate standings.
+Competition money may be withdrawn during the competition and may later be reinvested.
 
-Competition cash withdrawn but not reinvested remains in the prize pool and Competition Portfolio Value for the $20 Rebuy Rule. Losing participants must transfer that retained cash with their remaining competition assets. Returning it to a trading account creates no new contribution; count it once.
+Withdrawing money does not remove it from the competition's accounting.
+
+Qualifying withdrawals remain attributed to the participant when calculating final performance so that withdrawing money cannot artificially reduce losses or manipulate the standings.
+
+Withdrawn competition cash that has not been reinvested remains in the prize pool and counts toward Competition Portfolio Value for the $20 Rebuy Rule. A losing participant must transfer this retained cash along with the remaining competition assets. Returning this cash to a trading account is not a new contribution and is not counted twice.
 
 ## 7. Fees
 
-Deduct all trading-related costs: commissions, exchange fees, margin interest, funding charges, gas/network fees, contract fees, withdrawal fees and similar expenses. Do not deduct a fee again if the reported portfolio value already includes it.
+All costs directly associated with trading reduce competition performance.
+
+This includes commissions, exchange fees, margin interest, funding charges, gas/network fees, contract fees, withdrawal fees, and similar trading expenses.
+
+A fee should not be counted twice if it is already reflected in the portfolio's reported value.
 
 ## 8. $20 Rebuy Rule
 
-If total Competition Portfolio Value falls below $20 at any time, the participant must add enough personal money to restore it to exactly $100. Rebuys are unlimited.
+If a participant's total Competition Portfolio Value falls below $20 at any time, that participant must deposit enough additional personal money to restore the Competition Portfolio Value to exactly $100.
 
-Add each rebuy dollar to Total Contributed Capital, reducing calculated Competition Profit. Rebuys are not profit; they remain part of the Competition Portfolio and the winner's final payout.
+Rebuys are unlimited.
+
+Rebuy money is considered additional contributed capital and is NOT profit.
+
+Every dollar deposited through a Rebuy is added to the participant's Total Contributed Capital and therefore reduces their calculated Competition Profit.
+
+Rebuy funds become part of the Competition Portfolio and are subject to the winner's final payout.
 
 ### Rebuy Example
 
-A participant starts with $100, falls to $15, then must contribute $85 to return to $100. They finish with $140 after contributing $185 in total. Their pre-tax Competition Profit is **$140 - $185 = -$45**, not a $40 profit.
+A participant:
+
+Starts with $100.
+
+Falls to $15.
+
+They must contribute another $85 to restore the portfolio to $100.
+
+They later finish with $140.
+
+Their total contributed capital was $185.
+
+Therefore, their Competition Profit is:
+
+$140 - $185 = -$45
+
+They did not make a $40 profit.
 
 ## 9. Anti-Dumping / Bona Fide Trading Rule
 
-Participants may trade aggressively and take significant risks. They may not destroy, gift, abandon, transfer away or otherwise dissipate competition assets to reduce the winner's prize. Trades must seek a bona fide profit.
+Participants are allowed to trade aggressively and take significant risks.
 
-The $20 Rebuy Rule applies regardless of why the portfolio fell below $20.
+However, a participant may not intentionally destroy, gift, abandon, transfer away, or otherwise dissipate Competition Portfolio assets for the purpose of reducing the eventual winner's prize.
 
-## 10. Taxes
+Trades must have a bona fide profit-seeking purpose.
 
-Live standings show pre-tax Competition Profit, without a standardized 25% adjustment.
+The $20 Rebuy Rule applies regardless of why the participant's portfolio fell below $20.
 
-At the final roundup, report actual tax paid attributable to competition activity, with supporting evidence. Deduct that tax in final after-tax reconciliation. Do not report an entire personal tax bill or projected tax as actual competition-related tax paid. Identify tax already reflected in competition cash or expenses to prevent a second deduction.
+## 10. No Tax Adjustment
 
-Until the actual amount is known and paid, final after-tax results remain provisional. Participants remain responsible for their real-world tax obligations.
+Taxes are not part of this competition. Standings, Competition Profit, and the final payout ignore them, and nobody reports tax to the site. Each participant handles their own real-world taxes.
 
 ## 11. End-of-Competition Valuation
 
-The competition freezes at exactly noon on December 29, 2026. Value open positions at their reasonably available fair market value at that deadline; participants need not sell solely for scoring. Count both unrealized gains and unrealized losses.
+At exactly 12:00 PM on December 29, 2026, the competition freezes.
+
+Open positions do not have to physically be sold solely for competition scoring.
+
+Any open position is instead valued at its reasonably available fair market value at the competition deadline.
+
+Both unrealized gains and unrealized losses therefore count toward final performance.
 
 ## 12. Competition Profit Formula
 
@@ -88,25 +152,32 @@ Ending Competition Portfolio Value
 - Initial $100 Capital
 - All Rebuys
 - All Competition Fees
-- Actual Competition-Related Tax Paid (final reconciliation only; exclude amounts already counted)
 
-Count gains, losses, fees and withdrawals once.
+Gains, losses, fees, and withdrawals should be counted only once.
 
 ## 13. Winner and Payout
 
-The participant with the highest Net After-Tax Competition Profit at the deadline is the **BIG TROUT** and keeps their own competition portfolio, including profits.
+The participant with the highest Net Competition Profit at the deadline is declared the:
 
-Every losing participant transfers their entire remaining Competition Portfolio Value to the Big Trout, including:
+BIG TROUT
 
-- Remaining original capital
-- Trading profits
-- Remaining rebuy capital
-- Withdrawn competition cash not reinvested
+The Big Trout keeps their own competition portfolio, including their own profits.
+
+Every losing participant transfers their entire remaining Competition Portfolio Value attributable to the competition to the Big Trout.
+
+This includes:
+
+- The loser's original capital that remains
+- The loser's trading profits
+- Any remaining Rebuy capital
+- Withdrawn competition cash that has not been reinvested
 
 ## 14. Spirit of $TROUT
 
-This is a private, friendly investing competition. No collusion, fake trades, circular transfers, hidden outside funding, deliberate disclosure delays, artificial transactions or intentional destruction of prize value.
+The Big Trout Trading Competition is a private, friendly investing competition.
 
-Aggressive, leveraged, unconventional and high-risk strategies are allowed when they seek legitimate profit and follow these rules.
+No collusion, fake trades, circular transfers, hidden outside funding, deliberately delayed trade disclosures, artificial transactions, or intentional destruction of prize value is permitted.
+
+Participants are free to pursue aggressive, leveraged, unconventional, or high-risk strategies as long as the trades are legitimate profit-seeking investments and comply with the rules above.
 
 THE POND CLOSES. THE BIGGEST TROUT EATS.

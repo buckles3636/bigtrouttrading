@@ -6,7 +6,7 @@ import {normalizeName} from './names.ts';
 
 // Length only: no character classes, blocklist, or joining-password exclusion.
 export const passwordSchema=z.string().min(6,'Use at least 6 characters').max(128);
-export const consentRoutes=new Set(['/api/events','/api/void-trade','/api/marks','/api/tax','/api/tax/approve']);
+export const consentRoutes=new Set(['/api/events','/api/void-trade','/api/marks']);
 export function needsConsent(req:{method:string;routeOptions:{url?:string}}){return req.method==='POST'&&consentRoutes.has(req.routeOptions.url||'');}
 
 export class WindowLimits {

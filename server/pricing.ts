@@ -25,6 +25,7 @@ export async function marketQuote(i:Instrument):Promise<Quote>{
  if(!price||!/^\d+(\.\d+)?$/.test(price))throw new Error('No valid market price');
  return {price,asOf:new Date().toISOString(),source,quality:'market'};
 }
+const ended=(m:any)=>['closed','determined','disputed','amended','settled','finalized'].includes(m.status);
 const KALSHI='https://external-api.kalshi.com/trade-api/v2/markets/';
 const decimal=(v:unknown)=>typeof v==='string'&&/^\d+(\.\d+)?$/.test(v)?Number(v):undefined;
 // Combo/parlay (multivariate) markets are quoted by request and never have a resting order book: Kalshi
@@ -34,6 +35,12 @@ const decimal=(v:unknown)=>typeof v==='string'&&/^\d+(\.\d+)?$/.test(v)?Number(v
 export async function kalshiQuote(i:Instrument,request:typeof fetch=fetch):Promise<{price:string;source:string}>{
  const {market:q}=await fetchJSON(KALSHI+encodeURIComponent(i.providerId),request);
  if(q.status==='finalized'&&['yes','no'].includes(q.result))return {price:q.result===i.outcome?'1':'0',source:'Kalshi settlement'};
+ // Ties and cancelled events settle at a fair price between $0 and $1.
+ const fair=q.status==='finalized'?decimal(q.settlement_value_dollars):undefined;
+ if(fair!==undefined&&fair<=1)return {price:String(Number((i.outcome==='no'?1-fair:fair).toFixed(6))),source:'Kalshi settlement'};
+ // Between close and final settlement the book is empty, so a winner's bid reads $0. Use the posted result if there is one;
+ // otherwise keep the last price (it goes stale) so a finished game can never look like a loss and trigger a rebuy.
+ if(ended(q)){if(['yes','no'].includes(q.result))return {price:q.result===i.outcome?'1':'0',source:'Kalshi result (settling)'};throw new Error('Kalshi market closed, awaiting result');}
  const no=i.outcome==='no',bid=no?q.no_bid_dollars:q.yes_bid_dollars,bidSize=decimal(no?q.no_bid_size_fp:q.yes_bid_size_fp);
  const legs=Array.isArray(q.mve_selected_legs)?q.mve_selected_legs:[];
  if(legs.length&&!(bidSize&&bidSize>0)){
@@ -42,6 +49,7 @@ export async function kalshiQuote(i:Instrument,request:typeof fetch=fetch):Promi
    if(!['yes','no'].includes(leg?.side)||typeof leg?.market_ticker!=='string')throw new Error('Unrecognised Kalshi combo leg');
    const {market:m}=await fetchJSON(KALSHI+encodeURIComponent(leg.market_ticker),request);
    if(['yes','no'].includes(m.result)){const v=m.result===leg.side?1:0;low*=v;high*=v;continue;}
+   if(ended(m))throw new Error('Kalshi combo leg closed, awaiting result');
    const b=decimal(leg.side==='no'?m.no_bid_dollars:m.yes_bid_dollars),a=decimal(leg.side==='no'?m.no_ask_dollars:m.yes_ask_dollars);
    if(b===undefined||a===undefined)throw new Error('Kalshi combo leg has no price');
    low*=b;high*=a;

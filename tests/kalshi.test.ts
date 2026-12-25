@@ -72,3 +72,15 @@ test('Kalshi links are rejected as manually priced items but allowed in notes an
  assert.ok(trade({id:'custom:manual:HOUSE',label:'HOUSE',kind:'custom',provider:'manual'},note).success);
  assert.ok(trade({id:'kalshi:GAME-GEN:yes',label:'GAME-GEN',kind:'prediction',outcome:'yes',provider:'kalshi',providerId:'GAME-GEN'},note).success);
 });
+test('A finished game is never priced at the empty $0 book while Kalshi settles it',async()=>{
+ const {kalshiQuote}=await import('../server/pricing.ts');
+ const inst=(outcome:string)=>({id:'k',kind:'prediction',label:'G',outcome,currency:'USD',provider:'kalshi',multiplier:'1',providerId:'G'}) as any;
+ const market=(m:any)=>(async()=>Response.json({market:{yes_bid_dollars:'0.0000',no_bid_dollars:'0.0000',result:'',...m}})) as unknown as typeof fetch;
+ await assert.rejects(kalshiQuote(inst('yes'),market({status:'closed'})),/awaiting result/);
+ assert.equal((await kalshiQuote(inst('yes'),market({status:'determined',result:'yes'}))).price,'1');
+ assert.equal((await kalshiQuote(inst('no'),market({status:'determined',result:'yes'}))).price,'0');
+ assert.equal((await kalshiQuote(inst('yes'),market({status:'active'}))).price,'0.0000');
+ assert.deepEqual(await kalshiQuote(inst('no'),market({status:'finalized',result:'scalar',settlement_value_dollars:'0.4000'})),{price:'0.6',source:'Kalshi settlement'});
+ const combo=(async(url:any)=>Response.json({market:String(url).endsWith('/G')?{status:'active',yes_bid_dollars:'0',yes_bid_size_fp:'0',mve_selected_legs:[{market_ticker:'L',side:'yes'}]}:{status:'closed',result:'',yes_bid_dollars:'0',yes_ask_dollars:'1'}})) as unknown as typeof fetch;
+ await assert.rejects(kalshiQuote(inst('yes'),combo),/leg closed/);
+});

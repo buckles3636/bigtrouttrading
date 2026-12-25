@@ -113,9 +113,9 @@ app.get('/api/pond',async(req,reply)=>{
  const me=await user(req);
  const {all,portfolios,books,serverTime}=await boardCache.get();
  const tape=all.filter((e,i)=>i>=all.length-200||e.userId===me?.id).reverse();
- if(!me)return conditionalJSON(req,reply,{me:null,sandbox:environment.sandbox,needsRulesAcceptance:false,alpacaConfigured:false,timezone:schedule.timezone,schedule,scoringStatus:'Pre-tax standings; actual tax reconciled at final roundup',portfolios,tape,tapeValues:Object.fromEntries(tape.map(e=>[e.id,books.get(e.userId)?.values[e.id]??null]).filter(([,v])=>v)),serverTime});
+ if(!me)return conditionalJSON(req,reply,{me:null,sandbox:environment.sandbox,needsRulesAcceptance:false,alpacaConfigured:false,timezone:schedule.timezone,schedule,scoringStatus:'Live standings',portfolios,tape,tapeValues:Object.fromEntries(tape.map(e=>[e.id,books.get(e.userId)?.values[e.id]??null]).filter(([,v])=>v)),serverTime});
  const tapeValues=Object.fromEntries(tape.map(e=>[e.id,books.get(e.userId)?.values[e.id]??null]).filter(([,v])=>v));
- return conditionalJSON(req,reply,{me,...(me.role==='admin'&&!environment.sandbox?{backup:backupStatus()}:{}),sandbox:environment.sandbox,needsRulesAcceptance:me.rules_version!==rulesVersion,alpacaConfigured,timezone:schedule.timezone,schedule,scoringStatus:'Pre-tax standings; actual tax reconciled at final roundup',portfolios,tape,tapeValues,serverTime});
+ return conditionalJSON(req,reply,{me,...(me.role==='admin'&&!environment.sandbox?{backup:backupStatus()}:{}),sandbox:environment.sandbox,needsRulesAcceptance:me.rules_version!==rulesVersion,alpacaConfigured,timezone:schedule.timezone,schedule,scoringStatus:'Live standings',portfolios,tape,tapeValues,serverTime});
 });
 app.post('/api/events',async(req,reply)=>{
  const me=await user(req);if(!me)return reply.code(401).send({error:'Sign in first'});
@@ -169,13 +169,6 @@ app.post('/api/marks',async(req,reply)=>{
  if(Date.parse(b.asOf)>Date.now())return reply.code(400).send({error:'Valuation time cannot be in the future'});
  if(!((await events()).some(e=>e.data.type==='trade'&&e.data.instrument.id===b.instrumentId)))return reply.code(400).send({error:'Unknown instrument'});
  const c=await db.connect();try{await c.query('BEGIN');await c.query('INSERT INTO manual_marks VALUES($1,$2,$3,$4,$5,$6,now())',[randomUUID(),me.id,b.instrumentId,b.price,b.asOf,b.evidence]);await c.query("INSERT INTO quotes(instrument_id,price,as_of,source,quality) VALUES($1,$2,$3,'Admin reviewed evidence','manual')",[b.instrumentId,b.price,b.asOf]);await c.query('COMMIT');return {ok:true};}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
-});
-app.get('/api/tax',async(req,reply)=>{const me=await user(req);if(!me)return reply.code(401).send({error:'Sign in first'});const r=await db.query('SELECT id,user_id,amount::text,already_deducted::text,evidence,submitted_at,approved_at FROM tax_declarations WHERE user_id=$1 ORDER BY submitted_at DESC',[me.id]);return {open:Date.now()>=Date.parse(schedule.end),declarations:r.rows};});
-app.post('/api/tax',async(req,reply)=>{
- const me=await user(req);if(!me)return reply.code(401).send({error:'Sign in first'});if(Date.now()<Date.parse(schedule.end))return reply.code(403).send({error:'Tax declarations open at the final roundup'});
- const amount=z.string().regex(/^\d{1,12}(\.\d{1,2})?$/);const b=z.object({amount,alreadyDeducted:amount,evidence:z.string().min(10).max(2000)}).parse(req.body);
- if(new Decimal(b.alreadyDeducted).gt(b.amount))return reply.code(400).send({error:'Already deducted tax cannot exceed total tax paid'});
- await db.query('INSERT INTO tax_declarations(id,user_id,amount,already_deducted,evidence) VALUES($1,$2,$3,$4,$5)',[randomUUID(),me.id,b.amount,b.alreadyDeducted,b.evidence]);return {ok:true};
 });
 if(existsSync(resolve('dist')))await app.register(staticFiles,{root:resolve('dist')});
 await db.query('SELECT 1 FROM rule_versions LIMIT 1');await app.listen({port:Number(process.env.PORT||8100),host:'0.0.0.0'});

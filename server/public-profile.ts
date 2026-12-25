@@ -2,7 +2,7 @@ import type {Pool} from 'pg';
 import {z} from 'zod';
 import type {TradeValue,Settlement,Position} from './ledger.ts';
 
-// Explicit public projection: no notes, tax evidence, cash events or account metadata.
+// Explicit public projection: no notes, cash events or account metadata.
 export function publicTrade(row:any){
  const d=row.data,i=d.instrument;
  return {id:row.id,publishedAt:new Date(row.published_at).toISOString(),voidedAt:row.voided_at?new Date(row.voided_at).toISOString():null,

@@ -58,3 +58,15 @@
 .buying-power{color:#cfe0d6}.buying-power b{color:#e5ece8}
 .ticker-carousel-nav{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 0 10px;color:#8bb49e;font:12px monospace}.ticker-carousel-nav button{min-width:44px;min-height:40px;font-size:16px}.ticker-board.ticker-carousel{display:flex;gap:0;height:100%;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain;scrollbar-width:none}.ticker-carousel::-webkit-scrollbar{display:none}.ticker-carousel>.ticker-player{flex:0 0 100%;max-width:100%;scroll-snap-align:start;scroll-snap-stop:always;overflow-y:auto;max-height:100%}
 .portfolio-top{align-items:flex-start}.portfolio-top .rank{padding-top:8px}
+.entry-choice{margin-bottom:18px}.entry-choice button{min-height:44px;font-size:13px}.entry-load{margin:-6px 0 18px}
+.modal .form-grid{align-items:end}.modal .fine .quiet{padding:4px 10px 4px 0;color:var(--green);text-decoration:underline}
+.contract-list{max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:6px;margin:8px 0 18px}
+.contract-row{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;padding:10px;border-top:1px solid var(--line);font-size:13px}.contract-row:first-child{border-top:0}
+.contract-row small{display:block;color:var(--muted);font-size:9px;overflow-wrap:anywhere}
+.contract-row button{min-width:76px;min-height:44px;border-radius:5px;background:#1a2b22;color:#e5ece8;border:1px solid #334638;font-size:12px}.contract-row button.active{background:var(--green);color:#142009;border-color:var(--green)}
+.entry-details{border-top:1px solid var(--line);margin-bottom:12px}.entry-details summary{cursor:pointer;padding:14px 0;font-size:12px;font-weight:600}
+.entry-preview{background:#0a1711;border:1px solid #334638;border-radius:5px;padding:12px;font-size:13px;line-height:1.5}
+.entry-error{margin:15px 0 0}.sell-position{margin-top:8px;min-height:36px}
+.player-profile h1{font-size:clamp(30px,8vw,48px);letter-spacing:0;line-height:1.2;margin:14px 0;overflow-wrap:anywhere}
+.portfolio h2{font-size:18px;letter-spacing:.3px;line-height:1.35;margin-bottom:8px}.ticker-player h2{letter-spacing:.3px;line-height:1.3}
+.end-banner{display:flex;flex-wrap:wrap;gap:4px 14px;justify-content:center;text-align:center;padding:12px 5%;background:var(--green);color:#142009;font-size:14px;line-height:1.4}

@@ -40,8 +40,8 @@ test('login name limit survives browser-cookie resets and forwarded-header spoof
 });
 test('consent gate protects query strings and encoded route characters',async()=>{
  const app=Fastify();app.addHook('preHandler',async(req,reply)=>{if(needsConsent(req))return reply.code(409).send({error:'consent'});});
- for(const route of ['/api/events','/api/void-trade','/api/marks','/api/tax'])app.post(route,async()=>({unsafe:true}));
- for(const url of ['/api/events','/api/events?anything=1','/api/%65vents?x=2','/api/marks?x=1','/api/void-trade?x=1','/api/tax?x=1'])assert.equal((await app.inject({method:'POST',url})).statusCode,409,url);
+ for(const route of ['/api/events','/api/void-trade','/api/marks'])app.post(route,async()=>({unsafe:true}));
+ for(const url of ['/api/events','/api/events?anything=1','/api/%65vents?x=2','/api/marks?x=1','/api/void-trade?x=1'])assert.equal((await app.inject({method:'POST',url})).statusCode,409,url);
  await app.close();
 });
 test('cache coalesces readers and does not restore stale data after invalidation',async()=>{

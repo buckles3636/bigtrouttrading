@@ -18,8 +18,7 @@ assert call('accept-rules',{'acceptedRules':False,'rulesVersion':rules['version'
 assert call('accept-rules',{'acceptedRules':True,'rulesVersion':'outdated'},cookie)[0]==400
 assert call('accept-rules',{'acceptedRules':True,'rulesVersion':rules['version']},cookie)[0]==200
 assert call('pond',cookie=cookie)[1]['needsRulesAcceptance'] is False
-assert call('tax',{'amount':'10','alreadyDeducted':'0','evidence':'Not yet competition deadline'},cookie)[0]==403
 assert call('market-status',cookie=cookie)[1]['alpacaConfigured'] is True
 # Leave this fixture requiring agreement so the browser can verify the updated rules dialog.
 sql("UPDATE users SET rules_version='prior-version' WHERE name_key='odessa'")
-print('Updated rules block writes until re-agreed; invalid/stale consent rejected; tax submissions blocked before roundup; Alpaca configured')
+print('Updated rules block writes until re-agreed; invalid/stale consent rejected; Alpaca configured')
