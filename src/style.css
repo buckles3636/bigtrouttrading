@@ -72,3 +72,4 @@
 .end-banner{display:flex;flex-wrap:wrap;gap:4px 14px;justify-content:center;text-align:center;padding:12px 5%;background:var(--green);color:#142009;font-size:14px;line-height:1.4}
 .kalshi-help{margin:-6px 0 14px;font-size:12px;line-height:1.6}.kalshi-help summary{cursor:pointer;color:var(--green);text-decoration:underline;padding:6px 0}.kalshi-help ol{margin:6px 0;padding-left:20px}.kalshi-help p{margin:6px 0;color:var(--muted)}
 .link-error{margin:-6px 0 14px}
+.positions td:first-child{white-space:normal;min-width:170px;max-width:230px;overflow-wrap:anywhere;line-height:1.4}.profile-trade h2,.tape-row p{overflow-wrap:anywhere;line-height:1.35}

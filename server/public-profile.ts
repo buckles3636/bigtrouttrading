@@ -1,12 +1,13 @@
 import type {Pool} from 'pg';
 import {z} from 'zod';
+import {betLabel} from './bet-names.ts';
 import type {TradeValue,Settlement,Position} from './ledger.ts';
 
 // Explicit public projection: no notes, cash events or account metadata.
 export function publicTrade(row:any){
  const d=row.data,i=d.instrument;
  return {id:row.id,publishedAt:new Date(row.published_at).toISOString(),voidedAt:row.voided_at?new Date(row.voided_at).toISOString():null,
-  instrument:{label:i.label,kind:i.kind,outcome:i.outcome,multiplier:i.multiplier,expiry:i.expiry,strike:i.strike,optionType:i.optionType},
+  instrument:{label:betLabel(i),kind:i.kind,outcome:i.outcome,multiplier:i.multiplier,expiry:i.expiry,strike:i.strike,optionType:i.optionType},
   quantity:d.quantity,price:d.price,fee:d.fee,platform:d.platform,executedAt:d.executedAt,leverage:d.leverage,margin:d.margin};
 }
 export async function publicProfile(db:Pool,params:unknown,query:unknown,book?:(id:string)=>{values:Record<string,TradeValue>;settlements:Settlement[];positions:Position[]}|undefined,removed?:(id:string)=>any[]){

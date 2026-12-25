@@ -1,6 +1,7 @@
 import {db,events,quotes,settlementTimes} from './db.ts';
 import {calculate,tradeBook,positionBook,type Event} from './ledger.ts';
 import {coalescedCache} from './cache.ts';
+import {loadBetNames,withBetNames} from './bet-names.ts';
 
 export function groupEvents(all:Event[]){const grouped=new Map<string,Event[]>();for(const e of all){let list=grouped.get(e.userId);if(!list){list=[];grouped.set(e.userId,list);}list.push(e);}return grouped;}
 
@@ -28,7 +29,8 @@ export const historyQuery=(buckets:number,where='')=>`WITH eligible AS (
 export const historySQL=historyQuery(120);
 
 export const boardCache=coalescedCache(5000,async()=>{
- const [all,marks,people,history,settledAt]=await Promise.all([events(),quotes(),db.query('SELECT id,name FROM users ORDER BY created_at,id'),db.query(historySQL),settlementTimes()]);
+ const [recorded,marks,people,history,settledAt]=await Promise.all([events(),quotes(),db.query('SELECT id,name FROM users ORDER BY created_at,id'),db.query(historySQL),settlementTimes()]);
+ void loadBetNames(recorded);const all=withBetNames(recorded);
  const grouped=groupEvents(all),histories=new Map<string,any[]>();
  for(const {user_id,...point} of history.rows){let list=histories.get(user_id);if(!list){list=[];histories.set(user_id,list);}list.push(point);}
  const portfolios=people.rows.map(u=>({...u,...calculate(grouped.get(u.id)||[],marks),history:histories.get(u.id)||[]}));

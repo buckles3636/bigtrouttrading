@@ -5,7 +5,7 @@ const root=new URL('../dist',import.meta.url).pathname,types={'.js':'text/javasc
 const csp="default-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 const server=createServer((q,r)=>{const p=root+(q.url==='/'?'/index.html':q.url.split('?')[0]);if(!existsSync(p)){r.writeHead(404);return r.end();}r.writeHead(200,{'Content-Type':types[extname(p)]||'application/octet-stream','Content-Security-Policy':csp});r.end(readFileSync(p));}).listen(0);
 const url=`http://localhost:${server.address().port}/`,id='00000000-0000-4000-8000-000000000001';
-const inst={id:'kalshi:GAME-GEN:yes',label:'GAME-GEN',kind:'prediction',multiplier:'1',currency:'USD',provider:'kalshi',providerId:'GAME-GEN',outcome:'yes'};
+const inst={id:'kalshi:GAME-GEN:yes',label:'Gen.G wins (Worlds Final: Gen.G vs. Bilibili Gaming)',kind:'prediction',multiplier:'1',currency:'USD',provider:'kalshi',providerId:'GAME-GEN',outcome:'yes'};
 const holding={instrument:inst,quantity:'78.55',averageEntry:'0.5',realized:'0',value:'50',unrealized:'10',notional:'50',margin:null,leverage:null,quote:{price:'0.64',asOf:new Date().toISOString(),source:'Kalshi outcome bid',quality:'market'},stale:false};
 const me={id,name:'Marlow',cash:'50',capital:'100',withdrawn:'0',fees:'0',equity:'100',prizeValue:'100',buyInNumber:1,rebuys:0,invested:'50',rebuyTotal:'0',rebuyAmount:null,rebuyRequired:false,profit:'0',holdings:[holding],history:[],committedMargin:'0',uncommittedCash:'50',grossNotional:'50'};
 const event={id:'e1',userId:id,publishedAt:new Date().toISOString(),data:{type:'trade',instrument:inst,quantity:'78.55',price:'0.5',fee:'0',platform:'Robinhood ',executedAt:new Date().toISOString(),note:''}};
@@ -37,7 +37,7 @@ try{
  fail=true;await p.getByRole('button',{name:'Publish to the tape'}).click();await p.getByText('Try again').waitFor();const firstId=sent.at(-1).requestId;await send();assert.equal(sent.at(-1).requestId,firstId);
  let d=last();assert.deepEqual([d.instrument.id,d.instrument.outcome,d.quantity,d.price,d.platform,d.fee],['kalshi:GAME-GEN:yes','yes','78.61','0.636','Kalshi','0']);assert.match(d.note,/^Kalshi: https:\/\/kalshi/);
  // One-tap sell uses the exact held instrument, full size, live price and last platform.
- await p.getByRole('button',{name:'My positions'}).click();await p.getByRole('button',{name:'Sell',exact:true}).click();
+ await p.getByRole('button',{name:'My positions'}).click();assert.ok(await p.locator('.positions td').first().evaluate(e=>e.getBoundingClientRect().width<=innerWidth*.62),'long bet names wrap');if(shots)await p.screenshot({path:shots+'/positions.png'});await p.getByRole('button',{name:'Sell',exact:true}).click();
  assert.match(await p.locator('.entry-preview').innerText(),/Sell 78\.55 at 64¢ = \$50\.27 · gain \$11\.00/);await fits();if(shots)await p.locator('.modal').screenshot({path:shots+'/sell.png'});
  await p.getByLabel('Quantity').fill('79');await p.getByRole('button',{name:'Publish sale'}).click();await p.getByText('You only hold 78.55').waitFor();
  await p.getByRole('button',{name:/^All/}).click();await p.getByRole('button',{name:'Publish sale'}).click();await p.locator('.modal').waitFor({state:'detached'});
