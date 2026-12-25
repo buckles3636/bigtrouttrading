@@ -84,3 +84,7 @@ test('A finished game is never priced at the empty $0 book while Kalshi settles 
  const combo=(async(url:any)=>Response.json({market:String(url).endsWith('/G')?{status:'active',yes_bid_dollars:'0',yes_bid_size_fp:'0',mve_selected_legs:[{market_ticker:'L',side:'yes'}]}:{status:'closed',result:'',yes_bid_dollars:'0',yes_ask_dollars:'1'}})) as unknown as typeof fetch;
  await assert.rejects(kalshiQuote(inst('yes'),combo),/leg closed/);
 });
+test('App share links and ticker pages resolve; other pages and hosts do not',()=>{
+ for(const link of ['https://kalshi.com/s/m/KXNFLGAME-26DEC25GBCHI?r=7c7nmjl6','kalshi.com/s/m/kxnflgame-26dec25gbchi','https://kalshi.com/events/KXNFLGAME-26DEC25GBCHI'])assert.equal(kalshiTicker(link),'KXNFLGAME-26DEC25GBCHI');
+ for(const link of ['https://kalshi.com/s/m','https://kalshi.com/s/m/a/b','https://kalshi.com/portfolio/history','kalshi.com.evil.com/s/m/A'])assert.throws(()=>kalshiTicker(link));
+});

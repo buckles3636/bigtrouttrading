@@ -28,4 +28,6 @@ export function closingQuantity(held:string,input:string){
  return (have.isNegative()?units:units.neg()).toFixed();
 }
 // Accepts the text the Kalshi app shares, which can wrap the link in a sentence.
-export function kalshiShareLink(input:string){return /https:\/\/(?:www\.)?kalshi\.com\/markets\/[^\s"'<>]+/i.exec(input)?.[0]??null;}
+export function kalshiShareLink(input:string){
+ const found=/(?<![\w.@/-])(?:https:\/\/)?((?:www\.)?kalshi\.com\/[^\s"'<>]+)/i.exec(input);return found?'https://'+found[1]:null;
+}

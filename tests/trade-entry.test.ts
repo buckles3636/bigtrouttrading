@@ -18,4 +18,6 @@ test('Closing a position flips the sign and cannot exceed the holding',()=>{
 test('Kalshi links are found inside shared text and other hosts ignored',()=>{
  assert.equal(kalshiShareLink('Check this out: https://kalshi.com/markets/kxnfl/a/KXNFL-1?utm_source=app thanks'),'https://kalshi.com/markets/kxnfl/a/KXNFL-1?utm_source=app');
  assert.equal(kalshiShareLink('https://kalshi.com.evil.com/markets/a'),null);assert.equal(kalshiShareLink('KXNFL-1'),null);
+ assert.equal(kalshiShareLink('kalshi.com/s/m/KXNFLGAME-26DEC25GBCHI?r=abc'),'https://kalshi.com/s/m/KXNFLGAME-26DEC25GBCHI?r=abc');
+ for(const bad of ['https://evilkalshi.com/s/m/A','https://x.kalshi.com/s/m/A','https://evil.com/kalshi.com/markets/a'])assert.equal(kalshiShareLink(bad),null);
 });

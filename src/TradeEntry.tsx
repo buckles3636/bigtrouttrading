@@ -80,7 +80,7 @@ export function TradeEntry({api,base,alpaca,holdings,onClose,onSaved}:Common&{al
  const [activity,setActivity]=useState('trade'),[kind,setKind]=useState(firstKind),[feed,setFeed]=useState(feedFor(firstKind,alpaca)),[side,setSide]=useState('buy'),[symbol,setSymbol]=useState(''),[outcome,setOutcome]=useState('yes');
  const [price,setPrice]=useState(''),[priceEdited,setPriceEdited]=useState(false),[mode,setMode]=useState('units'),[amount,setAmount]=useState(''),[platform,setPlatform]=useState(platformFor(firstKind)),[extra,setExtra]=useState<Extra>({time:localNow(),note:''});
  const [option,setOption]=useState({expiry:'',strike:'',type:'call',multiplier:'100'}),[leverage,setLeverage]=useState('10'),[margin,setMargin]=useState(''),[products,setProducts]=useState<any[]>([]);
- const [link,setLink]=useState(''),[markets,setMarkets]=useState<KalshiMarket[]>([]),[loading,setLoading]=useState(false),[choice,setChoice]=useState('');
+ const [link,setLink]=useState(''),[markets,setMarkets]=useState<KalshiMarket[]>([]),[loading,setLoading]=useState(false),[choice,setChoice]=useState(''),[linkError,setLinkError]=useState('');
  const [cashType,setCashType]=useState('withdrawal'),[cash,setCash]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const lookup=useRef(0),chosen=markets.find(m=>m.ticker===choice),dollars=mode==='dollars'&&!['option','perp'].includes(kind),unit=kind==='prediction'||kind==='option'||kind==='perp'?'contracts':kind==='stock'||kind==='etf'?'shares':'units';
  useEffect(()=>{if(kind==='perp')api('coinbase-futures').then(d=>setProducts(d.products)).catch(e=>setError(e.message));},[kind]);
@@ -89,9 +89,9 @@ export function TradeEntry({api,base,alpaca,holdings,onClose,onSaved}:Common&{al
  function suggest(m:KalshiMarket|undefined,o:string,s:string){if(priceEdited)return;const v=!m||!live(m)?null:o==='no'?(s==='buy'?m.noAsk:m.noBid):(s==='buy'?m.yesAsk:m.yesBid);setPrice(v&&Number(v)>0&&Number(v)<1?String(Number(v)):'');}
  function pickSide(s:string){setSide(s);if(feed==='kalshi')suggest(chosen,outcome,s);}
  function pickContract(m:KalshiMarket,o:string){setChoice(m.ticker);setOutcome(o);suggest(m,o,side);}
- async function load(input:string){const run=++lookup.current;setLoading(true);setError('');setMarkets([]);setChoice('');
-  try{const r=await api('resolve-kalshi',{input});if(run===lookup.current)setMarkets(r.markets);}catch(e){if(run===lookup.current)setError((e as Error).message);}finally{if(run===lookup.current)setLoading(false);}}
- function changeLink(text:string){const shared=kalshiShareLink(text);lookup.current++;setLoading(false);setLink(shared??text);setMarkets([]);setChoice('');if(!priceEdited)setPrice('');}
+ async function load(input:string){const run=++lookup.current;setLoading(true);setLinkError('');setMarkets([]);setChoice('');
+  try{const r=await api('resolve-kalshi',{input});if(run===lookup.current)setMarkets(r.markets);}catch(e){if(run===lookup.current)setLinkError((e as Error).message);}finally{if(run===lookup.current)setLoading(false);}}
+ function changeLink(text:string){const shared=kalshiShareLink(text);lookup.current++;setLoading(false);setLinkError('');setLink(shared??text);setMarkets([]);setChoice('');if(!priceEdited)setPrice('');}
  // Load by itself shortly after a full link is pasted; typed tickers use the button.
  useEffect(()=>{const url=kalshiShareLink(link);if(!url)return;const t=setTimeout(()=>void load(url),400);return ()=>clearTimeout(t);},[link]);
  const product=products.find(p=>p.id===symbol);
@@ -138,8 +138,8 @@ export function TradeEntry({api,base,alpaca,holdings,onClose,onSaved}:Common&{al
    <label>Notes<textarea required={cashType==='funding'} minLength={cashType==='funding'?3:undefined} maxLength={1000} value={extra.note} onChange={e=>setExtra({...extra,note:e.target.value})}/></label></>:<>
   <label>What did you trade?<select value={kind} onChange={e=>pickKind(e.target.value)}>{kinds.map(([v,text])=><option key={v} value={v}>{text}</option>)}</select></label>
   {kind==='perp'?<label>Coinbase US perpetual contract<select required value={symbol} onChange={e=>setSymbol(e.target.value)}><option value="">Choose a contract</option>{products.map(p=><option key={p.id} value={p.id}>{p.label} · {p.multiplier} {p.unit} per contract · {p.id}</option>)}</select></label>
-  :kind==='prediction'&&feed==='kalshi'?<><label>Kalshi link<input value={link} onChange={e=>changeLink(e.target.value)} placeholder="Tap Share in Kalshi, copy, paste here" maxLength={2000}/></label>
-   {!markets.length&&(loading?<p className="fine" role="status">Loading contracts…</p>:link.trim()&&!kalshiShareLink(link)&&<button type="button" className="secondary entry-load" onClick={()=>void load(link)}>Load contracts</button>)}
+  :kind==='prediction'&&feed==='kalshi'?<><label>Kalshi link<input value={link} onChange={e=>changeLink(e.target.value)} placeholder="Tap Share in Kalshi, copy, paste here" maxLength={2000}/></label>{linkError&&<p className="notice error link-error" role="alert">{linkError}</p>}
+   {!markets.length&&(loading?<p className="fine" role="status">Loading contracts…</p>:link.trim()&&(!kalshiShareLink(link)||linkError)&&<button type="button" className="secondary entry-load" onClick={()=>void load(link)}>Load contracts</button>)}
    {!!markets.length&&<><p className="fine">Tap the side you bet on. YES means it happens; NO means it doesn’t.</p><div className="contract-list">{markets.map(m=><div className="contract-row" key={m.ticker}><span>{m.yesLabel||m.label}{!live(m)&&<small> · {m.status}</small>}<small>{m.ticker}</small></span>{(['yes','no'] as const).map(o=><button type="button" key={o} className={choice===m.ticker&&outcome===o?'active':''} aria-pressed={choice===m.ticker&&outcome===o} aria-label={`${o.toUpperCase()} ${m.yesLabel||m.label}`} onClick={()=>pickContract(m,o)}>{o.toUpperCase()} <b>{cents(o==='yes'?m.yesAsk:m.noAsk)}</b></button>)}</div>)}</div></>}</>
   :<label>{feed==='coinbase'?'Coinbase pair (e.g. BTC-USD)':kind==='custom'||kind==='prediction'?'Unique name':'Ticker (e.g. AAPL)'}<input required maxLength={100} value={symbol} onChange={e=>setSymbol(e.target.value)}/></label>}
   {kind==='prediction'&&feed==='manual'&&<label>Outcome<select value={outcome} onChange={e=>setOutcome(e.target.value)}><option value="yes">YES</option><option value="no">NO</option></select></label>}

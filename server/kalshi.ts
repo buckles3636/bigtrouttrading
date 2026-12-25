@@ -3,12 +3,15 @@ export function kalshiTicker(input:string){return kalshiLink(input).ticker;}
 export function kalshiLink(input:string):{ticker:string;series?:string}{
  const value=input.trim();
  if(/^[A-Za-z0-9_-]{1,140}$/.test(value))return {ticker:value.toUpperCase(),series:value.toUpperCase()};
- let url:URL;try{url=new URL(value);}catch{throw new Error('Paste a full Kalshi market link or contract ticker');}
- if(url.protocol!=='https:'||!['kalshi.com','www.kalshi.com'].includes(url.hostname)||url.port||url.username||url.password)throw new Error('Use an https://kalshi.com/markets/ link');
+ let url:URL;try{url=new URL(/^(www\.)?kalshi\.com\//i.test(value)?'https://'+value:value);}catch{throw new Error('Paste a full Kalshi market link or contract ticker');}
+ if(url.protocol!=='https:'||!['kalshi.com','www.kalshi.com'].includes(url.hostname)||url.port||url.username||url.password)throw new Error('Use a https://kalshi.com link');
  const parts=url.pathname.split('/').filter(Boolean);
- if(parts[0]!=='markets'||parts.length<2)throw new Error('Open the market on Kalshi and copy its full link');
+ // App share links are kalshi.com/s/m/<ticker>; other pages count only when they end in something that looks like a ticker.
+ const short=parts[0]==='s'&&parts.length===3,page=/^KX[A-Z0-9]+(-[A-Z0-9_-]+)?$/i.test(parts.at(-1)??'');
+ if(!short&&!page&&(parts[0]!=='markets'||parts.length<2))throw new Error('Open the market on Kalshi and copy its full link');
  const ticker=parts.at(-1)!;
  if(!/^[A-Za-z0-9_-]{1,140}$/.test(ticker))throw new Error('This Kalshi link does not contain a valid market identifier');
+ if(parts[0]!=='markets')return {ticker:ticker.toUpperCase(),series:ticker.toUpperCase().split('-')[0]===ticker.toUpperCase()?ticker.toUpperCase():undefined};
  const series=/^[A-Za-z0-9_-]{1,140}$/.test(parts[1])?parts[1].toUpperCase():undefined;
  return {ticker:ticker.toUpperCase(),series};
 }

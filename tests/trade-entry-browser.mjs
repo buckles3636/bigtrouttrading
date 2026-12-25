@@ -17,6 +17,7 @@ try{
  let fail=false;
  await p.route('**/api/**',async r=>{const n=new URL(r.request().url()).pathname.split('/api/')[1],json=(d,status=200)=>r.fulfill({status,json:d});
   if(n==='events'){const body=r.request().postDataJSON();sent.push(body);if(fail){fail=false;return json({error:'Try again'},400);}return json({id:'x'});}
+  if(n==='resolve-kalshi'&&/BROKEN/.test(r.request().postData()))return json({error:'No contracts found.'},400);
   if(n==='resolve-kalshi')return json({markets,selected:null});
   if(n==='coinbase-futures')return json({products:[{id:'BIP-20DEC30-CDE',label:'BTC PERP',multiplier:'0.01',unit:'BTC'}]});
   if(n==='rules')return json({text:'# Rules',version:'v',schedule:{start:'',end:'',timezone:''}});return json(pond);});
@@ -25,8 +26,9 @@ try{
  const fits=async()=>assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth||[...document.querySelectorAll('.modal')].some(m=>m.scrollWidth>m.clientWidth)),false,'overflow');
  await p.goto(url);await p.getByText('Competition ends Tuesday, December 29, 2026 at 12:00 PM Central').or(p.getByText('The competition has ended.')).waitFor();
  assert.doesNotMatch(await p.locator('body').innerText(),/\btax|roundup/i);assert.equal(await p.locator('.avatar').first().evaluate(e=>e.offsetWidth===e.offsetHeight),true);if(shots)await p.screenshot({path:shots+'/home.png'});await open();
+ await p.getByLabel('Kalshi link').fill('https://kalshi.com/s/m/BROKEN');await p.locator('.link-error').waitFor();assert.ok(await p.locator('.link-error').evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;}),'lookup error is on screen');await p.getByRole('button',{name:'Load contracts'}).waitFor();
  // Pasted share text loads by itself; tapping a side fills the ask; dollars become contracts.
- await p.getByLabel('Kalshi link').fill('Look: https://kalshi.com/markets/kxlol/x/GAME?utm_source=app');
+ await p.getByLabel('Kalshi link').fill('Look: https://kalshi.com/s/m/GAME?r=abc');
  await p.getByRole('button',{name:'YES Gen.G'}).click();assert.equal(await p.getByLabel(/^Price (\(|per)/).inputValue(),'0.62');
  await p.getByRole('button',{name:'NO Gen.G'}).click();assert.equal(await p.getByLabel(/^Price (\(|per)/).inputValue(),'0.39');
  await p.getByRole('button',{name:'YES Gen.G'}).click();await p.getByLabel(/^Price (\(|per)/).fill('63.6');assert.equal(await p.getByLabel('Number of contracts').count(),1);assert.equal(await p.getByText(/Fees/).count(),0);await p.getByText('How do I find my contracts').click();await p.getByText(/go to History/).waitFor();if(shots)await p.locator('.modal').screenshot({path:shots+'/help.png'});await p.getByText('How do I find my contracts').click();
