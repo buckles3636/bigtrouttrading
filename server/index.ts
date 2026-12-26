@@ -92,7 +92,7 @@ app.post('/api/logout',async(req,reply)=>{const token=req.cookies[environment.co
 // Public projection contains only fields explicitly approved for public display.
 app.get('/api/public-board',async(req,reply)=>{
  const {portfolios,serverTime}=await boardCache.get();
- return conditionalJSON(req,reply,{portfolios:portfolios.map(p=>({id:p.id,name:p.name,equity:p.equity,uncommittedCash:p.uncommittedCash,invested:p.invested,prizeValue:p.prizeValue,profit:p.profit,rebuys:p.rebuys,buyInNumber:p.buyInNumber,holdings:p.holdings.map((h:any,index:number)=>({instrument:{id:String(index),label:h.instrument.label,kind:h.instrument.kind,outcome:h.instrument.outcome},quantity:h.quantity})),history:p.history.map(({at,equity,stale}:any)=>({at,equity,stale}))})),serverTime,sandbox:environment.sandbox});
+ return conditionalJSON(req,reply,{portfolios:portfolios.map(p=>({id:p.id,name:p.name,equity:p.equity,uncommittedCash:p.uncommittedCash,invested:p.invested,prizeValue:p.prizeValue,profit:p.profit,rebuys:p.rebuys,buyInNumber:p.buyInNumber,holdings:p.holdings.map((h:any,index:number)=>({instrument:{id:String(index),label:h.instrument.label,kind:h.instrument.kind,outcome:h.instrument.outcome},quantity:h.quantity})),history:p.history.map(({at,equity,profit,stale}:any)=>({at,equity,profit,stale}))})),serverTime,sandbox:environment.sandbox});
 });
 app.get('/api/public-profiles/:id',async(req,reply)=>{
  const {books,all}=await boardCache.get();
@@ -105,7 +105,7 @@ app.get('/api/public-profiles/:id/history',async(req,reply)=>{
  const {range}=z.object({range:z.enum(Object.keys(historyRanges) as [keyof typeof historyRanges,...(keyof typeof historyRanges)[]]).default('all')}).parse(req.query);
  const person=await db.query('SELECT id FROM users WHERE id=$1',[id]);
  if(!person.rowCount)return reply.code(404).send({error:'Participant not found'});
- return conditionalJSON(req,reply,{range,history:await playerHistory(id,range),serverTime:new Date().toISOString()});
+ return conditionalJSON(req,reply,{range,...await playerHistory(id,range),serverTime:new Date().toISOString()});
 });
 app.get('/api/pond',async(req,reply)=>{
  // Owner decision 2026-11-13: logged-out visitors see everything participants see about portfolios and the tape;

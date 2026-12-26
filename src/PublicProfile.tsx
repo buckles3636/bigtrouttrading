@@ -1,7 +1,8 @@
-import {BuyInStatus} from './BuyInStatus';
-import {useEffect,useRef,useState} from 'react';
-import {Chart} from './PortfolioChart';
-import {DetailChart} from './DetailChart';
+import {useEffect,useMemo,useRef,useState} from 'react';
+import {PlayerCard} from './PlayerCard';
+import {ChartKey,ValueChart} from './ValueChart';
+import {summarize,toPoints,type HistoryPoint} from './chart-math';
+import {gainClass,signedUsd,usd as dollars} from './format';
 import type {TradeValue,SettlementRow} from './TradeValue';
 const money=(n:string)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',maximumFractionDigits:10}).format(Number(n));
 const date=(s:string)=>new Date(s).toLocaleString('en-US',{timeZone:'America/Chicago',timeZoneName:'short'});
@@ -9,7 +10,7 @@ type Trade={id:string;publishedAt:string;voidedAt:string|null;instrument:{label:
 type Position={id:string;instrument:Trade['instrument'];side:'long'|'short';status:'open'|'closed'|'settled';openedAt:string;closedAt:string|null;opened:string;openTotal:string;closed:string;closeTotal:string;quantity:string;currentValue:string|null;fees:string;realized:string;unrealized:string|null;opens:number;closes:number;platforms:string[]};
 type Profile={person:{id:string;name:string};trades:Trade[];settlements?:SettlementRow[];positions?:Position[];removed?:Trade[];nextCursor:string|null};
 export function PlayerDirectory({players,loading,error}:{players:any[];loading:boolean;error:string}){
- return <main><a className="profile-link" href="#">← Back to the pond</a><h1>THE PLAYERS.</h1><p className="muted">Choose a player to see their complete reported trade history. No login needed.</p>{error&&<p role="alert" className="notice error">{error}</p>}{loading?<p role="status">Loading players…</p>:<div className="portfolio-grid">{players.map(p=><article className="panel portfolio" key={p.id}><h2><a className="profile-link" href={`#player/${p.id}`}>{p.name} ↗</a></h2><BuyInStatus player={p}/><p className="muted">{p.holdings.length} open positions</p><a className="chart-link" href={`#player/${p.id}`} aria-label={`Open ${p.name}'s detailed chart and trades`}><Chart history={p.history||[]} name={p.name}/></a><a className="secondary" href={`#player/${p.id}`}>View all trades →</a></article>)}{!players.length&&<p>No participants yet.</p>}</div>}</main>;
+ return <main><a className="profile-link" href="#">← Back to the pond</a><h1>THE PLAYERS.</h1><p className="muted">Choose a player to see their complete reported trade history. No login needed.</p>{error&&<p role="alert" className="notice error">{error}</p>}{loading?<p role="status">Loading players…</p>:<><ChartKey/><div className="portfolio-grid">{players.map(p=><PlayerCard key={p.id} player={p}/>)}{!players.length&&<p>No participants yet.</p>}</div></>}</main>;
 }
 const usd=(n:string|number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:2}).format(Number(n));
 const qty=(n:string)=>Number(n).toLocaleString('en-US',{maximumFractionDigits:8});
@@ -31,6 +32,24 @@ function PositionCard({p}:{p:Position}){
   {p.instrument.expiry&&<p className="muted">Expiry {p.instrument.expiry} · {p.instrument.optionType} · Strike {p.instrument.strike}</p>}
  </article>;
 }
+const ranges=[['1d','24H','past 24 hours'],['7d','7D','past 7 days'],['30d','30D','past 30 days'],['all','ALL','']] as const;
+type Windowed={range:string;history:HistoryPoint[];since:string|null;high:number|null;low:number|null};
+function ProfileChart({id,name,api}:{id:string;name:string;api:(path:string)=>Promise<any>}){
+ const [range,setRange]=useState<typeof ranges[number][0]>('all'),[data,setData]=useState<Windowed|null>(null),[error,setError]=useState('');
+ useEffect(()=>{let live=true;setError('');
+  api(`public-profiles/${encodeURIComponent(id)}/history?range=${range}`).then(d=>{if(live)setData(d);}).catch(e=>{if(live)setError((e as Error).message);});
+  return()=>{live=false;};},[id,range]);
+ const sum=useMemo(()=>data&&summarize(toPoints(data.history)),[data]),period=ranges.find(r=>r[0]===data?.range)?.[2];
+ return <section className="panel profile-chart" aria-busy={!error&&data?.range!==range}>
+  <div className="chart-head"><div><div className="eyebrow">PORTFOLIO VALUE</div><p className="chart-value">{!sum?'—':sum.value===null?'Awaiting price':dollars(sum.value)}</p>
+   {sum?.gain!=null&&<p className="chart-gain"><b className={gainClass(sum.gain)}>{signedUsd(sum.gain)}</b> overall{period&&<span><b className={gainClass(sum.windowChange!)}>{signedUsd(sum.windowChange!)}</b> in the {period}</span>}</p>}</div>
+   <div className="range-buttons" role="group" aria-label="Time window">{ranges.map(([k,l])=><button key={k} className={range===k?'active':''} aria-pressed={range===k} onClick={()=>setRange(k)}>{l}</button>)}</div></div>
+  {error&&<p className="notice error" role="alert">{error}</p>}
+  {data?<ValueChart key={data.range} history={data.history} name={name} since={data.since}>
+   <span>High <b>{data.high===null?'—':dollars(data.high)}</b></span><span>Low <b>{data.low===null?'—':dollars(data.low)}</b></span></ValueChart>
+  :!error&&<div className="value-chart full chart-empty" role="status">Loading chart…</div>}
+ </section>;
+}
 export function PublicProfile({id,api}:{id:string;api:(path:string)=>Promise<any>}){
  const [profile,setProfile]=useState<Profile|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const alive=useRef(false),pending=useRef(false);
@@ -43,6 +62,6 @@ export function PublicProfile({id,api}:{id:string;api:(path:string)=>Promise<any
   finally{pending.current=false;if(alive.current)setBusy(false);}
  }
  useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;};},[id]);
- return <main className="player-profile"><a className="profile-link" href="#ticker">← Live graphs</a><DetailChart id={id} name={profile?.person.name||'Player'} api={api}/><section className="panel"><div className="section-title"><div><div className="eyebrow">PUBLIC PLAYER PROFILE</div><h1>{profile?.person.name||'Player profile'}</h1></div><button className="secondary" disabled={busy} onClick={()=>void load()}>Refresh trades</button></div><p className="muted">Every position, most recent activity first. Each entry combines its buys with its sale or Kalshi settlement. Corrected trades are listed under Removed entries and don’t count toward the portfolio.</p>{error&&<p className="notice error" role="alert">{error}<button disabled={busy} onClick={()=>void load(profile?.nextCursor||undefined)}>Retry</button></p>}{!profile&&busy&&<p role="status">Loading trades…</p>}{profile&&<>{!profile.positions?.length?<p className="empty">No trades reported yet.</p>:<><p>{profile.positions.length} positions · each combines its buys and its sale or settlement</p><div className="profile-trades">{profile.positions.map(p=><PositionCard key={p.id} p={p}/>)}</div></>}
+ return <main className="player-profile"><a className="profile-link" href="#ticker">← Live graphs</a><h1>{profile?.person.name||'Player profile'}</h1><ProfileChart id={id} name={profile?.person.name||'Player'} api={api}/><section className="panel"><div className="section-title"><h2>Positions</h2><button className="secondary" disabled={busy} onClick={()=>void load()}>Refresh trades</button></div><p className="muted">Every position, most recent activity first. Each entry combines its buys with its sale or Kalshi settlement. Corrected trades are listed under Removed entries and don’t count toward the portfolio.</p>{error&&<p className="notice error" role="alert">{error}<button disabled={busy} onClick={()=>void load(profile?.nextCursor||undefined)}>Retry</button></p>}{!profile&&busy&&<p role="status">Loading trades…</p>}{profile&&<>{!profile.positions?.length?<p className="empty">No trades reported yet.</p>:<><p>{profile.positions.length} positions · each combines its buys and its sale or settlement</p><div className="profile-trades">{profile.positions.map(p=><PositionCard key={p.id} p={p}/>)}</div></>}
  {!!profile.removed?.length&&<details className="removed-entries"><summary>Removed entries ({profile.removed.length}) · corrected trades kept for the record</summary>{profile.removed.map(t=><article className="profile-trade removed" key={t.id}><div className="section-title"><h2>{t.instrument.label}</h2><span className="negative">REMOVED</span></div><p><b>{t.quantity.replace(/^-/,'')}</b> at <b>{money(t.price)}</b> · {Number(t.quantity)<0?'sell':'buy'}{t.instrument.outcome&&` · ${t.instrument.outcome.toUpperCase()}`} · Fee {money(t.fee)}</p><small>Executed {date(t.executedAt)} · Published {date(t.publishedAt)}{t.voidedAt&&` · Correction recorded ${date(t.voidedAt)}`}</small></article>)}</details>}</>}</section></main>;
 }
