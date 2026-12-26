@@ -1,6 +1,14 @@
 {
   "name": "bigtrout",
-  "version": "0.1.0",
+  "description": "Self-hosted trading competition tracker with an append-only ledger and live market pricing.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/buckles3636/bigtrouttrading.git"
+  },
+  "engines": {
+    "node": ">=24"
+  },
   "private": true,
   "type": "module",
   "scripts": {

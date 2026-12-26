@@ -5,14 +5,14 @@ export type HistoryPoint = {
   profit?: string | null;
   stale: boolean;
 };
-export type ChartPoint = {
+type ChartPoint = {
   t: number;
   value: number | null;
   paidIn: number | null;
   profit: number | null;
   stale: boolean;
 };
-export type Valued = ChartPoint & { value: number; paidIn: number };
+type Valued = ChartPoint & { value: number; paidIn: number };
 
 // Value minus profit is the money put in (less anything withdrawn). A missing valuation says nothing about it, so carry it forward.
 export function toPoints(history: HistoryPoint[], stake: number): ChartPoint[] {

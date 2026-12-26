@@ -6,9 +6,9 @@ import { config } from './config.ts';
 export type Recipient = { id: string; name: string; email: string };
 type Kind = 'reset' | 'check' | 'notice';
 
-export const MAILS_PER_ACCOUNT = 3;
-export const MAILS_PER_HOUR = 100;
-export const RESET_MINUTES = 30;
+const MAILS_PER_ACCOUNT = 3;
+const MAILS_PER_HOUR = 100;
+const RESET_MINUTES = 30;
 const CHECK_HOURS = 24;
 
 const sign = '\n\nBig Trout Trading\n';

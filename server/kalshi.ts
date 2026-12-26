@@ -2,7 +2,7 @@ export function kalshiTicker(input: string) {
   return kalshiLink(input).ticker;
 }
 // Returns the last path segment (market/event ticker) and, for full links, the series segment after /markets/.
-export function kalshiLink(input: string): { ticker: string; series?: string } {
+function kalshiLink(input: string): { ticker: string; series?: string } {
   const value = input.trim();
   if (/^[A-Za-z0-9_-]{1,140}$/.test(value))
     return { ticker: value.toUpperCase(), series: value.toUpperCase() };

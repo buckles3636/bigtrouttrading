@@ -1,0 +1,104 @@
+# Hosting Big Trout Trading
+
+Run `./setup.sh` once to generate `.env` and start the containers on `http://127.0.0.1:8100`. Edit `.env` and run `./setup.sh` again whenever you change a setting.
+
+## Settings that matter
+
+All settings live in `.env` (copied from [.env.example](../.env.example)):
+
+| Setting | Purpose | Default |
+| --- | --- | --- |
+| `APP_ORIGIN` | Public URL players open; sets `Secure` cookies when `https://` and checks `Origin` on writes | `http://localhost:8100` |
+| `PORT`, `BIND_ADDRESS` | Host port and bind interface (`127.0.0.1` behind a proxy, `0.0.0.0` on a LAN) | `8100`, `127.0.0.1` |
+| `REGISTRATION_PASSWORD` | Shared password required to create a player account | Generated |
+| `COMPETITION_START`, `COMPETITION_END` | Competition window in ISO-8601 UTC (`setup.sh` sets noon in `TIMEZONE`) | Generated |
+| `TIMEZONE` | IANA time zone for dates in rules, banners, and charts | `America/Chicago` |
+| `STAKE`, `REBUY_BELOW` | Starting dollars and automatic rebuy threshold (do not change `STAKE` after players join) | `100`, `20` |
+| `RULES_FILE` | Markdown rules file mounted read-only into the containers | `./docs/RULES.md` |
+| `ACCEPTED_RULES_VERSIONS` | Comma-separated SHA-256 hashes of older rules that still count as accepted | Empty |
+
+## HTTPS with a reverse proxy
+
+Keep `BIND_ADDRESS=127.0.0.1`, set `APP_ORIGIN=https://pond.example.com` in `.env`, run `./setup.sh`, and forward traffic to `127.0.0.1:8100`. With Caddy:
+
+```caddy
+pond.example.com {
+    reverse_proxy 127.0.0.1:8100
+}
+```
+
+Any proxy that preserves the browser's `Origin` header works (nginx, Traefik, Apache, Cloudflare Tunnel).
+
+## Stock and option prices
+
+Coinbase (crypto and US perpetual futures) and Kalshi (prediction contracts) work without an API key. For stocks, ETFs, and options, create a free Alpaca Markets account, generate an API key pair, and set these lines in `.env`:
+
+```env
+ALPACA_KEY=your-key
+ALPACA_SECRET=your-secret
+ALPACA_STOCK_FEED=iex
+ALPACA_OPTION_FEED=indicative
+```
+
+Run `./setup.sh` to apply. Only the `worker` container receives `ALPACA_KEY` and `ALPACA_SECRET`.
+
+## Email
+
+Optional. Without SMTP, admins hand out password-reset links from `#admin` or the command line. To let players confirm an email address and reset forgotten passwords themselves, set both variables in `.env` and run `./setup.sh`:
+
+```env
+SMTP_URL=smtps://user:password@smtp.example.com:465
+MAIL_FROM=Big Trout <mail@example.com>
+```
+
+URL-encode special characters in the username or password (for example `@` as `%40`). Only the `worker` container receives `SMTP_URL`.
+
+## First admin and password help
+
+The first `./setup.sh` creates `Pond Keeper`, an admin-only account that does not appear in standings, and prints a 24-hour link to choose its password. Open `#admin` after signing in.
+
+From the server, `scripts/admin.ts` manages admins and issues 1-hour password-reset links:
+
+```sh
+docker compose run --rm --no-deps setup node scripts/admin.ts create "Name"
+docker compose run --rm --no-deps setup node scripts/admin.ts promote "Player Name"
+docker compose run --rm --no-deps setup node scripts/admin.ts reset "Player Name"
+```
+
+Admin passwords require at least 12 characters and sign out after 12 hours.
+
+## Backup and restore
+
+Create a PostgreSQL custom-format dump:
+
+```sh
+docker compose exec -T db sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > bigtrout.dump
+```
+
+Restore a dump (stops the app containers, replaces the database contents, and runs `./setup.sh` to verify roles and start the stack):
+
+```sh
+docker compose stop api worker && docker compose exec -T db sh -c 'pg_restore --clean --if-exists --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < bigtrout.dump && ./setup.sh
+```
+
+Store `.env` and `.dump` files outside Git.
+
+## Updating
+
+```sh
+git pull && ./setup.sh
+```
+
+`./setup.sh` keeps `.env`, rebuilds the image, runs idempotent migrations, and restarts the containers. Index builds on `quotes` and `snapshots` run concurrently without the request statement timeout.
+
+## Practice mode
+
+`APP_ENV=sandbox` serves a simulated-money copy under `/dev/` with separate `/dev` cookies, an open schedule, and a 15-second worker loop. It refuses to start unless `DB_NAME=bigtrout_dev`.
+
+To run a practice stack beside a live one, copy `.env` to `.dev.env`, set `APP_ENV=sandbox`, `DB_NAME=bigtrout_dev`, `PORT=8102`, and `APP_ORIGIN=http://localhost:8102`, then start it under its own Compose project name:
+
+```sh
+ENV_FILE=.dev.env COMPOSE_PROJECT_NAME=bigtrout-dev ./setup.sh --demo
+```
+
+Open `http://localhost:8102/dev/` (or proxy `/dev/*` from your main domain to `127.0.0.1:8102`).
