@@ -18,7 +18,7 @@ COPY package*.json ./
 COPY server ./server
 COPY shared ./shared
 COPY docs/RULES.md ./docs/
-COPY scripts/setup.ts scripts/admin.ts scripts/demo.ts scripts/check-alpaca.ts scripts/backfill-rebuys.ts ./scripts/
+COPY scripts/setup.ts scripts/admin.ts scripts/demo.ts ./scripts/
 COPY --from=site /app/dist ./dist
 COPY --from=site /app/dist-dev ./dist-dev
 # Source files saved with a private mode must still be readable by the runtime user.

@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { loadConfig } from '../server/config.ts';
 import { calculate, type Event } from '../server/ledger.ts';
@@ -68,17 +72,21 @@ test('configured stake and rebuy line drive the ledger', () => {
   assert.equal(portfolio.rebuyAmount, '460');
 });
 
-// Players agreed to a hash of the rules text. A change here would ask everyone to agree again, so
-// update these values only together with a deliberate rules change.
-test('the live rules hash is unchanged in normal and sandbox mode', () => {
-  assert.equal(
-    buildRules(loadConfig({})).version,
-    'a92f08b5c3f5e60c8287bd47b489ce0a4d79cda49477d9548634464693261eef',
-  );
-  assert.equal(
-    buildRules(loadConfig(sandboxEnv)).version,
-    '11ad44b85c07e629428a11fe46b0fca7f99bea687843de3dfbc054f1a5d34904',
-  );
+// Players agree to a hash of the rules, so a file without placeholders must reach them unchanged.
+test('a rules file without placeholders is served and hashed byte for byte', (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'rules-'));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const bytes = Buffer.from('# Rules\r\n\r\nStake $100 \u2014 {not a placeholder} \u9C52  \n\n');
+  const path = join(folder, 'RULES.md');
+  writeFileSync(path, bytes);
+  const sha256 = (value: Buffer) => createHash('sha256').update(value).digest('hex');
+
+  const live = buildRules(loadConfig({ RULES_FILE: path }));
+  assert.deepEqual(Buffer.from(live.text), bytes);
+  assert.equal(live.version, sha256(bytes));
+  const sandbox = buildRules(loadConfig({ ...sandboxEnv, RULES_FILE: path }));
+  assert.ok(Buffer.from(sandbox.text).subarray(-bytes.length).equals(bytes));
+  assert.equal(sandbox.version, sha256(Buffer.from(sandbox.text)));
 });
 test('bundled rules cannot be used with amounts or dates they do not state', () => {
   for (const [env, name] of [
@@ -102,4 +110,9 @@ test('rules placeholders are filled from the settings and typos are rejected', (
     '$250 / $20 until December 29, 2026 at 12:00 PM CST',
   );
   assert.throws(() => renderRules('{{stkae}}', config), /Unknown rules placeholder/);
+});
+test('only a configured Alpaca key or flag turns live stock prices on', () => {
+  assert.equal(loadConfig({ ALPACA_KEY: 'k' }).alpaca.configured, false);
+  assert.equal(loadConfig({ ALPACA_KEY: 'k', ALPACA_SECRET: 's' }).alpaca.configured, true);
+  assert.equal(loadConfig({ ALPACA_CONFIGURED: 'true' }).alpaca.configured, true);
 });

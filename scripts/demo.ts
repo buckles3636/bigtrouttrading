@@ -633,8 +633,14 @@ async function main() {
     if (!(await c.query("SELECT to_regclass('users') AS t")).rows[0].t)
       throw new Error('Run "npm run migrate" first.');
     await c.query('LOCK TABLE users IN EXCLUSIVE MODE');
-    if ((await c.query('SELECT 1 FROM users LIMIT 1')).rowCount)
+    if ((await c.query('SELECT 1 FROM users LIMIT 1')).rowCount) {
+      if (process.argv.includes('--if-empty')) {
+        console.log('This database already has players, so no demo data was added.');
+        await c.query('ROLLBACK');
+        return;
+      }
       throw new Error('Refusing to add demo data: this database already has users.');
+    }
     const demo = buildDemo(),
       insert = (sql: string, rows: unknown[]) => c.query(sql, [JSON.stringify(rows)]);
     await insert(

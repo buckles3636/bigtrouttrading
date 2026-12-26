@@ -1,7 +1,7 @@
 name: bigtrout
 x-logging: &logs
   driver: local
-  options: {max-size: '10m', max-file: '3'}
+  options: { max-size: '10m', max-file: '3' }
 x-hardening: &hardening
   image: ${APP_IMAGE:-${COMPOSE_PROJECT_NAME:-bigtrout}-app}
   init: true
@@ -31,7 +31,7 @@ x-rules: &rules
   source: ${RULES_FILE:-./docs/RULES.md}
   target: /app/rules/RULES.md
   read_only: true
-  bind: {create_host_path: false}
+  bind: { create_host_path: false }
 services:
   db:
     image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
@@ -67,7 +67,7 @@ services:
       WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:?Run ./setup.sh or set WORKER_DB_PASSWORD}
     volumes: [*rules]
     depends_on:
-      db: {condition: service_healthy}
+      db: { condition: service_healthy }
   api:
     <<: *hardening
     pull_policy: never
@@ -89,9 +89,15 @@ services:
         read_only: true
     ports: ['${BIND_ADDRESS:-127.0.0.1}:${PORT:-8100}:8100']
     depends_on:
-      setup: {condition: service_completed_successfully}
+      setup: { condition: service_completed_successfully }
     healthcheck:
-      test: [CMD, node, -e, "fetch('http://127.0.0.1:8100/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "fetch('http://127.0.0.1:8100/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
       interval: 30s
       start_period: 30s
       start_interval: 2s
@@ -112,10 +118,16 @@ services:
       MAIL_FROM: ${MAIL_FROM:-}
     volumes: [*rules]
     depends_on:
-      setup: {condition: service_completed_successfully}
-      api: {condition: service_healthy}
+      setup: { condition: service_completed_successfully }
+      api: { condition: service_healthy }
     healthcheck:
-      test: [CMD, node, -e, "const fs=require('node:fs');process.exit(Date.now()-Number(fs.readFileSync('/tmp/worker-heartbeat','utf8'))<300000?0:1)"]
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "const fs=require('node:fs');process.exit(Date.now()-Number(fs.readFileSync('/tmp/worker-heartbeat','utf8'))<300000?0:1)",
+        ]
       interval: 60s
       timeout: 5s
       start_period: 60s

@@ -71,8 +71,4 @@ const stillAccepted = new Set([rulesVersion, ...config.acceptedRulesVersions]);
 export const hasConsent = (version: string | null | undefined) =>
   !!version && stillAccepted.has(version);
 
-const originalRules = read('docs/RULES-original.md');
-export const ruleArchive = [
-  { version: rulesVersion, content: rulesText },
-  { version: sha256(originalRules), content: originalRules },
-];
+export const ruleArchive = [{ version: rulesVersion, content: rulesText }];

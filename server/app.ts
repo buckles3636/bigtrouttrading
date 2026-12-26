@@ -29,6 +29,8 @@ export async function buildApp() {
     requestTimeout: 15000,
     connectionTimeout: 15000,
     maxRequestsPerSocket: 1000,
+    // The sandbox site lives under /dev/, with or without a proxy that strips the prefix.
+    rewriteUrl: (req) => (config.sandbox ? req.url!.replace(/^\/dev(\/|(?=\?)|$)/, '/') : req.url!),
   });
   const allowedOrigins = new Set([config.origin, ...config.allowedOrigins]);
 
@@ -90,7 +92,7 @@ export async function buildApp() {
   tradeRoutes(app);
   adminRoutes(app);
 
-  const site = resolve('dist');
+  const site = resolve(config.sandbox ? 'dist-dev' : 'dist');
   if (existsSync(site)) await app.register(staticFiles, { root: site });
   return app;
 }
