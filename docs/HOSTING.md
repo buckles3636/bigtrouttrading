@@ -8,14 +8,14 @@ All settings live in `.env` (copied from [.env.example](../.env.example)):
 
 | Setting | Purpose | Default |
 | --- | --- | --- |
-| `APP_ORIGIN` | Public URL players open; sets `Secure` cookies when `https://` and checks `Origin` on writes | `http://localhost:8100` |
-| `PORT`, `BIND_ADDRESS` | Host port and bind interface (`127.0.0.1` behind a proxy, `0.0.0.0` on a LAN) | `8100`, `127.0.0.1` |
-| `REGISTRATION_PASSWORD` | Shared password required to create a player account | Generated |
-| `COMPETITION_START`, `COMPETITION_END` | Competition window in ISO-8601 UTC (`setup.sh` sets noon in `TIMEZONE`) | Generated |
-| `TIMEZONE` | IANA time zone for dates in rules, banners, and charts | `America/Chicago` |
-| `STAKE`, `REBUY_BELOW` | Starting dollars and automatic rebuy threshold (do not change `STAKE` after players join) | `100`, `20` |
-| `RULES_FILE` | Markdown rules file mounted read-only into the containers | `./docs/RULES.md` |
-| `ACCEPTED_RULES_VERSIONS` | Comma-separated SHA-256 hashes of older rules that still count as accepted | Empty |
+| `APP_ORIGIN` | Web address players open; turns on HTTPS cookies and checks where changes come from | `http://localhost:8100` |
+| `PORT`, `BIND_ADDRESS` | Port and network address (`127.0.0.1` behind a proxy, `0.0.0.0` on a LAN) | `8100`, `127.0.0.1` |
+| `REGISTRATION_PASSWORD` | Shared password players need to join | Generated |
+| `COMPETITION_START`, `COMPETITION_END` | Start and end times in UTC (`setup.sh` sets noon in `TIMEZONE`) | Generated |
+| `TIMEZONE` | Time zone for dates in rules, banners, and charts | `America/Chicago` |
+| `STAKE`, `REBUY_BELOW` | Starting dollars and automatic rebuy line (do not change `STAKE` after players join) | `100`, `20` |
+| `RULES_FILE` | Rules file shown to players and mounted read-only | `./docs/RULES.md` |
+| `ACCEPTED_RULES_VERSIONS` | Comma-separated hashes of older rules that still count as accepted | Empty |
 
 ## HTTPS with a reverse proxy
 
@@ -89,7 +89,16 @@ Store `.env` and `.dump` files outside Git.
 git pull && ./setup.sh
 ```
 
-`./setup.sh` keeps `.env`, rebuilds the image, runs idempotent migrations, and restarts the containers. Index builds on `quotes` and `snapshots` run concurrently without the request statement timeout.
+`./setup.sh` keeps `.env`, rebuilds the image, updates the database, and restarts the containers.
+
+## Starting over
+
+To clear everything in the database (for example after trying `--demo`) and begin a fresh competition:
+
+```sh
+docker compose down -v && rm .env
+./setup.sh
+```
 
 ## Practice mode
 
