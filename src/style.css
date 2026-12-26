@@ -12,6 +12,7 @@
   font-synthesis: none;
   font-weight: 400;
   --green: #c3f85c;
+  --loss: #ff9786;
   --muted: #8ba298;
   --line: #283c33;
   --panel: #101f19;
@@ -432,7 +433,7 @@ small {
   color: var(--green);
 }
 .negative {
-  color: #ff9786;
+  color: var(--loss);
 }
 .scoring-note {
   font-size: 11px;
@@ -1072,6 +1073,10 @@ footer {
 .value-chart .area {
   fill: var(--green);
   fill-opacity: 0.1;
+}
+.value-chart .area.loss {
+  fill: var(--loss);
+  fill-opacity: 0.12;
 }
 .value-chart .paid {
   stroke: #9db3a9;

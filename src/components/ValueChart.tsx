@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import {
-  areaPath,
+  areaPaths,
   baselinePath,
   dateTicks,
   linePaths,
@@ -102,7 +102,7 @@ export function ValueChart({
       domain,
       ...linePaths(points, x, y),
       base: domain.baseline ? baselinePath(points, x, y) : '',
-      area: areaPath(points, x, y, domain.baseline ? null : bottom),
+      area: areaPaths(points, x, y, domain.baseline ? null : bottom),
     };
   }, [points, known, box, since, compact]);
   if (!known.length)
@@ -215,7 +215,8 @@ export function ValueChart({
                 {d.label}
               </text>
             ))}
-            <path className="area" d={chart.area} />
+            <path className="area" d={chart.area.gain} />
+            <path className="area loss" d={chart.area.loss} />
             <path className="paid" d={chart.base} />
             <path className="line stale" d={chart.dashed} />
             <path className="line" d={chart.solid} />

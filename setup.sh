@@ -17,27 +17,40 @@ docker compose version >/dev/null 2>&1 || { echo "Install the Docker Compose plu
 secret() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
 # GNU and BusyBox take -d @seconds, BSD and macOS take -r seconds.
 utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ; }
+day_in_tz() { TZ="$1" date -d "@$2" +%Y-%m-%d 2>/dev/null || TZ="$1" date -r "$2" +%Y-%m-%d; }
+noon_in_tz() {
+  secs=$(
+    TZ="$1" date -d "$2 12:00:00" +%s 2>/dev/null \
+      || TZ="$1" date -j -f '%Y-%m-%d %H:%M:%S' "$2 12:00:00" +%s
+  )
+  utc "$secs"
+}
 three_months_after() {
-  echo "$1" | awk -F'[-T]' '{
+  echo "$1" | awk -F'-' '{
     y = $1; m = $2 + 3; d = $3 + 0
     if (m > 12) { m -= 12; y++ }
     if (d > 28) d = 28
-    printf "%04d-%02d-%02dT%s\n", y, m, d, $4
+    printf "%04d-%02d-%02d\n", y, m, d
   }'
 }
 
 if [ ! -f "$env_file" ]; then
+  tz=${TIMEZONE:-$(sed -n 's/^TIMEZONE=//p' .env.example | head -n 1)}
+  tz=${tz:-America/Chicago}
   now=$(date -u +%s)
-  start=$(utc "$now")
-  end=$(three_months_after "$start")
+  today=$(day_in_tz "$tz" "$now")
+  start_day=$today
   # Invented history covers the 88 days before today.
-  [ -z "$demo" ] || start=$(utc $((now - 88 * 86400)))
+  [ -z "$demo" ] || start_day=$(day_in_tz "$tz" $((now - 88 * 86400)))
+  start=$(noon_in_tz "$tz" "$start_day")
+  end=$(noon_in_tz "$tz" "$(three_months_after "$today")")
   (
     umask 077
     # printf is built into the shell, so no secret shows up in the process list.
     while IFS= read -r line; do
       case $line in
         REGISTRATION_PASSWORD=) line=$line$(secret 8) ;;
+        TIMEZONE=*) line="TIMEZONE=$tz" ;;
         COMPETITION_START=) line=$line$start ;;
         COMPETITION_END=) line=$line$end ;;
         DB_PASSWORD= | API_DB_PASSWORD= | WORKER_DB_PASSWORD= | RATE_LIMIT_SECRET=)

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { dateTime, when } from '../../format';
+import { when } from '../../format';
 import { entryText } from '../../entry-text';
 import type { Pond } from '../../types';
 import { CorrectionDialog, type Target } from './CorrectionDialog';
@@ -19,7 +19,7 @@ function EntryRow({ e, onPick }: { e: AdminEntry; onPick: (target: Target) => vo
         <p>{entryText(data, e.label ?? undefined)}</p>
         <small>
           {data.type === 'trade'
-            ? `Executed ${dateTime(data.executedAt)} · ${data.platform}${Number(data.fee) ? ` · Fee $${data.fee}` : ''}`
+            ? `Executed ${when(data.executedAt)} · ${data.platform}${Number(data.fee) ? ` · Fee $${data.fee}` : ''}`
             : when(e.publishedAt)}
         </small>
         {data.note && <small className="note">{data.note}</small>}

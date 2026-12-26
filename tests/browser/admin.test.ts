@@ -67,6 +67,7 @@ for (const width of [1280, 390])
       await look('admin-home');
       await page.getByRole('link', { name: 'Admin desk →' }).click();
       await expect(rows().first()).toBeVisible();
+      await expect(rows().first()).not.toContainText(/:\d\d:\d\d/);
       await look('admin-trades');
     });
 
