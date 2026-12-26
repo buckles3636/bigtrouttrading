@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { config } from './config.ts';
+import type { Event } from './ledger.ts';
 export const db = new pg.Pool({
   connectionString: config.databaseUrl,
   max: 8,
@@ -8,13 +9,16 @@ export const db = new pg.Pool({
   statement_timeout: 15000,
   idle_in_transaction_session_timeout: 20000,
 });
-/** Runs work in one transaction on one connection; any thrown error rolls it back. */
-export async function transaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+/** Runs work in one transaction on one connection; any thrown error, or `discard`, rolls it back. */
+export async function transaction<T>(
+  work: (client: pg.PoolClient) => Promise<T>,
+  { discard = false } = {},
+): Promise<T> {
   const client = await db.connect();
   try {
     await client.query('BEGIN');
     const result = await work(client);
-    await client.query('COMMIT');
+    await client.query(discard ? 'ROLLBACK' : 'COMMIT');
     return result;
   } catch (error) {
     await client.query('ROLLBACK');
@@ -52,17 +56,31 @@ CREATE TABLE IF NOT EXISTS mail_log(id bigserial PRIMARY KEY,user_id uuid NOT NU
 CREATE INDEX IF NOT EXISTS mail_log_at ON mail_log(at);
 CREATE TABLE IF NOT EXISTS mail_status(id boolean PRIMARY KEY DEFAULT true CHECK(id),stopped boolean NOT NULL DEFAULT false,last_success_at timestamptz,last_error text,last_error_at timestamptz,auth_failures int NOT NULL DEFAULT 0,auth_failed_at timestamptz);
 INSERT INTO mail_status DEFAULT VALUES ON CONFLICT DO NOTHING;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE events ADD COLUMN IF NOT EXISTS recorded_at timestamptz;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS created_by uuid REFERENCES users(id);
+ALTER TABLE events ADD COLUMN IF NOT EXISTS created_reason text;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS voided_by uuid REFERENCES users(id);
+ALTER TABLE events ADD COLUMN IF NOT EXISTS replaces uuid REFERENCES events(id);
+CREATE UNIQUE INDEX IF NOT EXISTS events_replaces ON events(replaces) WHERE replaces IS NOT NULL;
+CREATE TABLE IF NOT EXISTS admin_actions(id bigserial PRIMARY KEY,request_id uuid NOT NULL UNIQUE,admin_id uuid NOT NULL REFERENCES users(id),at timestamptz NOT NULL DEFAULT clock_timestamp(),action text NOT NULL,user_id uuid REFERENCES users(id),event_id uuid REFERENCES events(id),replacement_id uuid REFERENCES events(id),reason text,request jsonb NOT NULL,details jsonb NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS snapshot_rebuilds(id bigserial PRIMARY KEY,user_id uuid NOT NULL REFERENCES users(id),since timestamptz NOT NULL);
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
 CREATE TABLE IF NOT EXISTS quotes(id bigserial PRIMARY KEY,instrument_id text NOT NULL,price numeric NOT NULL CHECK(price>=0),as_of timestamptz NOT NULL,source text NOT NULL,quality text NOT NULL,received_at timestamptz NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS quotes_latest ON quotes(instrument_id,as_of DESC,id DESC);
+CREATE INDEX IF NOT EXISTS quotes_received ON quotes(instrument_id,received_at);
 CREATE TABLE IF NOT EXISTS manual_marks(id uuid PRIMARY KEY,user_id uuid NOT NULL REFERENCES users(id),instrument_id text NOT NULL,price numeric NOT NULL,as_of timestamptz NOT NULL,evidence text NOT NULL,published_at timestamptz NOT NULL DEFAULT now());
 COMMIT;`);
 }
-export async function events(client: pg.Pool | pg.PoolClient = db) {
+/** The whole ledger, or one player's, in replay order. */
+export async function events(client: pg.Pool | pg.PoolClient = db, userId?: string) {
   const r = await client.query(
-    'SELECT id,user_id AS "userId",published_at AS "publishedAt",voided_at AS "voidedAt",void_reason AS "voidReason",data FROM events ORDER BY published_at,id',
+    `SELECT id,user_id AS "userId",published_at AS "publishedAt",voided_at AS "voidedAt",void_reason AS "voidReason",data,
+     recorded_at AS "recordedAt",created_by IS NOT NULL AS "byAdmin",created_reason AS "createdReason",voided_by IS NOT NULL AS "voidedByAdmin",replaces
+     FROM events ${userId ? 'WHERE user_id=$1' : ''} ORDER BY published_at,id`,
+    userId ? [userId] : [],
   );
-  return r.rows.map((e) => ({ ...e, publishedAt: e.publishedAt.toISOString() }));
+  return r.rows.map((e) => ({ ...e, publishedAt: e.publishedAt.toISOString() })) as Event[];
 }
 export async function quotes(client: pg.Pool | pg.PoolClient = db) {
   const r = await client.query(

@@ -635,7 +635,7 @@ async function main() {
     if (!(await c.query("SELECT to_regclass('users') AS t")).rows[0].t)
       throw new Error('Run "npm run migrate" first.');
     await c.query('LOCK TABLE users IN EXCLUSIVE MODE');
-    if ((await c.query('SELECT 1 FROM users LIMIT 1')).rowCount) {
+    if ((await c.query("SELECT 1 FROM users WHERE role<>'admin' LIMIT 1")).rowCount) {
       if (process.argv.includes('--if-empty')) {
         console.log('This database already has players, so no demo data was added.');
         await c.query('ROLLBACK');

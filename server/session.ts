@@ -6,6 +6,10 @@ import { config } from './config.ts';
 import { db } from './db.ts';
 import { HttpError } from './http-error.ts';
 
+const DAY = 86400;
+const SESSION_SECONDS = 30 * DAY;
+const ADMIN_SESSION_SECONDS = DAY / 2;
+
 export type User = {
   id: string;
   name: string;
@@ -13,6 +17,8 @@ export type User = {
   rules_version: string | null;
   email: string | null;
   email_verified: boolean;
+  /** False for an admin account that only runs the competition. */
+  player: boolean;
 };
 
 const secure = config.origin.startsWith('https:');
@@ -24,8 +30,11 @@ export async function currentUser(req: FastifyRequest): Promise<User | null> {
   const token = req.cookies[config.cookieName];
   if (!token || !/^[a-f0-9]{64}$/.test(token)) return null;
   const found = await db.query<User>(
-    'SELECT u.id,u.name,u.role,u.rules_version,u.email,u.email_verified_at IS NOT NULL AS email_verified FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now()',
-    [hashToken(token)],
+    `SELECT u.id,u.name,u.role,u.rules_version,u.email,u.email_verified_at IS NOT NULL AS email_verified,
+     EXISTS(SELECT 1 FROM events e WHERE e.user_id=u.id AND e.data->>'type'='initial') AS player
+     FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now()
+     AND (u.role<>'admin' OR s.created_at>now()-$2::int*interval '1 second')`,
+    [hashToken(token), ADMIN_SESSION_SECONDS],
   );
   const user = found.rows[0] ?? null;
   userCache.set(req, user);
@@ -50,14 +59,14 @@ export async function recheckSession(client: pg.PoolClient, req: FastifyRequest)
   if (!rowCount) throw new HttpError(401, 'Sign in first');
 }
 
-export async function requireAdmin(req: FastifyRequest, refusal: string) {
+export async function requireAdmin(req: FastifyRequest) {
   const user = await currentUser(req);
-  if (user?.role !== 'admin') throw new HttpError(403, refusal);
+  if (user?.role !== 'admin') throw new HttpError(403, 'Only the administrator can do this');
   return user;
 }
 
 /**
- * Stores a new session and returns its token; send it with setSessionCookie after committing.
+ * Stores a new session and returns its token and lifetime; send them with setSessionCookie after committing.
  * Null when the password changed since it was checked: a reset must end this sign-in too.
  */
 export async function createSession(
@@ -66,20 +75,25 @@ export async function createSession(
   passwordHash: string,
 ) {
   const token = randomBytes(32).toString('hex');
-  const created = await client.query(
-    "INSERT INTO sessions SELECT $1,id,now()+interval '30 days' FROM users WHERE id=$2 AND password_hash=$3 FOR SHARE",
-    [hashToken(token), userId, passwordHash],
+  const created = await client.query<{ seconds: number }>(
+    `INSERT INTO sessions(token_hash,user_id,expires_at)
+     SELECT $1,id,now()+(CASE WHEN role='admin' THEN $4::int ELSE $5::int END)*interval '1 second' FROM users WHERE id=$2 AND password_hash=$3 FOR SHARE
+     RETURNING extract(epoch FROM expires_at-now())::int AS seconds`,
+    [hashToken(token), userId, passwordHash, ADMIN_SESSION_SECONDS, SESSION_SECONDS],
   );
-  return created.rowCount ? token : null;
+  return created.rowCount ? { token, seconds: created.rows[0].seconds } : null;
 }
 
-export function setSessionCookie(reply: FastifyReply, token: string) {
+export function setSessionCookie(
+  reply: FastifyReply,
+  { token, seconds }: { token: string; seconds: number },
+) {
   reply.setCookie(config.cookieName, token, {
     httpOnly: true,
     secure,
     sameSite: 'strict',
     path: config.cookiePath,
-    maxAge: 2592000,
+    maxAge: seconds,
   });
 }
 

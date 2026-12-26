@@ -3,7 +3,6 @@ node_modules
 dist
 dist-dev
 backups
-backup-status
 .secrets
 .env
 .env.*

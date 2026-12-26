@@ -61,7 +61,9 @@ chmod a+r docs/RULES.md 2>/dev/null || true
 compose() { docker compose --env-file "$env_file" "$@"; }
 compose up -d --build --wait
 [ -z "$demo" ] || compose run --rm --no-deps setup node scripts/demo.ts --if-empty
+admin=$(compose run --rm --no-deps setup node scripts/admin.ts create "Pond Keeper" --if-none)
 
 echo
 echo "Ready: $(compose exec -T api printenv APP_ORIGIN)"
 echo "Joining password: $(compose exec -T api printenv REGISTRATION_PASSWORD)"
+[ -z "$admin" ] || printf '\n%s\n' "$admin"

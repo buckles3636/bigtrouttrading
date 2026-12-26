@@ -82,13 +82,7 @@ services:
       RATE_LIMIT_SECRET: ${RATE_LIMIT_SECRET:?Run ./setup.sh or set RATE_LIMIT_SECRET}
       APP_ALLOWED_ORIGINS: ${APP_ALLOWED_ORIGINS:-}
       MAIL_CONFIGURED: ${SMTP_URL:+${MAIL_FROM:+true}}
-      BACKUP_STATUS_FILE: ${BACKUP_STATUS_DIR:+/run/bigtrout-backup/status.json}
-    volumes:
-      - *rules
-      - type: bind
-        source: ${BACKUP_STATUS_DIR:-./backup-status}
-        target: /run/bigtrout-backup
-        read_only: true
+    volumes: [*rules]
     ports: ['${BIND_ADDRESS:-127.0.0.1}:${PORT:-8100}:8100']
     depends_on:
       setup: { condition: service_completed_successfully }

@@ -10,8 +10,15 @@ export const passwordSchema = z
   .string()
   .min(MIN_PASSWORD_LENGTH, `Use at least ${MIN_PASSWORD_LENGTH} characters`)
   .max(128);
+/** The administrator can change everybody's money. */
+export const minPasswordLength = (role: string) => (role === 'admin' ? 12 : MIN_PASSWORD_LENGTH);
 export const emailSchema = z.string().trim().max(254).pipe(z.email('Enter a valid email address'));
-export const consentRoutes = new Set(['/api/events', '/api/void-trade', '/api/marks']);
+export const consentRoutes = new Set([
+  '/api/events',
+  '/api/void-trade',
+  '/api/marks',
+  '/api/admin/entries',
+]);
 /** Routes that check a secret or can send mail. */
 const PASSWORD_ROUTES = new Set([
   '/api/login',

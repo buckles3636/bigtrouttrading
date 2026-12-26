@@ -12,7 +12,7 @@ test(
     await db.connect();
     // Temporary tables shadow the real ones for this connection only.
     await db.query(`CREATE TEMP TABLE snapshots(id serial,user_id int,at timestamptz,equity numeric,profit numeric,stale boolean DEFAULT false);
-  CREATE TEMP TABLE events(user_id int,published_at timestamptz,voided_at timestamptz)`);
+  CREATE TEMP TABLE events(user_id int,published_at timestamptz,voided_at timestamptz,voided_by int)`);
     const T0 = Date.parse('2026-10-01T00:00:00Z');
     const sample = async (rows: [number, number | null, number?, boolean?][], buckets: number) => {
       await db.query('TRUNCATE snapshots');

@@ -7,7 +7,9 @@ import { config } from './config.ts';
 // Stops the worker too when the settings contradict the rules players agreed to.
 import './rules.ts';
 import { groupEvents } from './board.ts';
+import { isPlayer } from './ledger.ts';
 import { createMailer } from './mailer.ts';
+import { rebuildQueued } from './snapshots.ts';
 import { openPriceGroups, marketQuote, parallelLimit, sameQuote } from './pricing.ts';
 async function tick() {
   await db.query('DELETE FROM sessions WHERE expires_at<now()');
@@ -37,10 +39,10 @@ async function tick() {
 async function recordValuations(client: pg.PoolClient) {
   await client.query('SELECT pg_advisory_xact_lock(20260929)');
   const current = groupEvents(await events(client)),
-    marks = await quotes(client),
-    users = (await client.query('SELECT id FROM users')).rows;
-  for (const user of users) {
-    const portfolio = await automaticRebuy(client, user.id, current.get(user.id) || [], marks),
+    marks = await quotes(client);
+  for (const [userId, own] of current) {
+    if (!isPlayer(own)) continue;
+    const portfolio = await automaticRebuy(client, userId, own, marks),
       stale = portfolio.holdings.some((h) => h.stale);
     // An unchanged valuation is only re-recorded as a heartbeat every 15 minutes.
     await client.query(
@@ -49,7 +51,7 @@ async function recordValuations(client: pg.PoolClient) {
      SELECT 1 FROM (SELECT equity,profit,stale,at FROM snapshots WHERE user_id=$1 ORDER BY at DESC,id DESC LIMIT 1) s
      WHERE s.equity IS NOT DISTINCT FROM $2::numeric AND s.profit IS NOT DISTINCT FROM $3::numeric AND s.stale=$4
      AND s.at>now()-interval '15 minutes')`,
-      [user.id, portfolio.equity, portfolio.profit, stale],
+      [userId, portfolio.equity, portfolio.profit, stale],
     );
   }
 }
@@ -57,17 +59,21 @@ const stop = new AbortController();
 for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => stop.abort());
 const mailer = config.mail && createMailer(db, config.mail);
 // Apart from pricing, which can be slow and rests once the competition is over.
-async function mailLoop() {
-  while (mailer && !stop.signal.aborted) {
-    await mailer.run().catch((e) => console.error('Mail cycle failed', e.code ?? e.name));
+async function every5Seconds(name: string, work: () => Promise<void> | undefined) {
+  while (!stop.signal.aborted) {
+    await work()?.catch((e) => console.error(name, 'failed', e.code ?? e.name));
     await delay(5000, undefined, { signal: stop.signal }).catch(() => {});
   }
 }
 if (process.argv.includes('--once')) {
+  await rebuildQueued(db);
   await tick();
   await mailer?.run();
 } else {
-  const mailing = mailLoop();
+  const chores = [
+    every5Seconds('Mail', () => mailer?.run()),
+    every5Seconds('Chart correction', () => rebuildQueued(db)),
+  ];
   while (!stop.signal.aborted) {
     const started = Date.now();
     await tick()
@@ -79,6 +85,6 @@ if (process.argv.includes('--once')) {
       { signal: stop.signal },
     ).catch(() => {});
   }
-  await mailing;
+  await Promise.all(chores);
 }
 await db.end();
