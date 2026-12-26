@@ -1,6 +1,7 @@
 // Rewrites the recorded valuations an admin correction affects, as if the ledger had been right all along.
 import type pg from 'pg';
 import { config } from './config.ts';
+import { transaction } from './db.ts';
 import { calculate, type Entry, type Event, type Quote } from './ledger.ts';
 
 const PAGE = 2000;
@@ -27,13 +28,23 @@ const QUOTE_COLUMNS = `id,instrument_id AS instrument,price::text,as_of,source,q
 
 /** Recomputes one player's valuations from `since` on. Resolves to the number that changed. */
 export async function rebuildSnapshots(db: pg.Pool, userId: string, since: string) {
-  const entries = (
-    await db.query<Row>(
-      `SELECT id,${MICROS('published_at')} AS from,${MICROS('voided_at')} AS removed,data,published_at AS published
-       FROM events WHERE user_id=$1 AND voided_by IS NULL ORDER BY published_at,id`,
-      [userId],
-    )
-  ).rows;
+  // Valuations are written with their entry under the ledger lock, so these two match. Later ones are already right.
+  const { entries, end } = await transaction(
+    async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(20260929)');
+      const recorded = await client.query<{ end: string }>(
+        'SELECT COALESCE(max(id),0)::text AS end FROM snapshots WHERE user_id=$1',
+        [userId],
+      );
+      const { rows } = await client.query<Row>(
+        `SELECT id,${MICROS('published_at')} AS from,${MICROS('voided_at')} AS removed,data,published_at AS published
+         FROM events WHERE user_id=$1 AND voided_by IS NULL ORDER BY published_at,id`,
+        [userId],
+      );
+      return { entries: rows, end: recorded.rows[0].end };
+    },
+    { pool: db },
+  );
   // Until its player removed it, an entry counted. One the admin removed never should have.
   const ledgerAt = (at: number): Event[] =>
     entries
@@ -75,8 +86,8 @@ export async function rebuildSnapshots(db: pg.Pool, userId: string, since: strin
   for (;;) {
     const page = (
       await db.query<{ id: string; at: string; micros: string }>(
-        `SELECT id,at::text,${MICROS('at')} AS micros FROM snapshots WHERE user_id=$1 AND (at,id)>($2::timestamptz,$3::bigint) ORDER BY at,id LIMIT ${PAGE}`,
-        [userId, cursor.at, cursor.id],
+        `SELECT id,at::text,${MICROS('at')} AS micros FROM snapshots WHERE user_id=$1 AND (at,id)>($2::timestamptz,$3::bigint) AND id<=$4 ORDER BY at,id LIMIT ${PAGE}`,
+        [userId, cursor.at, cursor.id, end],
       )
     ).rows;
     if (!page.length) return changed;

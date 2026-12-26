@@ -12,9 +12,9 @@ export const db = new pg.Pool({
 /** Runs work in one transaction on one connection; any thrown error, or `discard`, rolls it back. */
 export async function transaction<T>(
   work: (client: pg.PoolClient) => Promise<T>,
-  { discard = false } = {},
+  { discard = false, pool = db } = {},
 ): Promise<T> {
-  const client = await db.connect();
+  const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const result = await work(client);

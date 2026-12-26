@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, describe, test } from 'node:test';
+import { rebuildSnapshots } from '../../server/snapshots.ts';
 import { Client, skip, startStack, type Stack } from './stack.ts';
 
 const HOUR = 3_600_000;
@@ -687,6 +688,28 @@ describe('admin account and corrections', { skip }, () => {
     assert.deepEqual(
       (await f.snapshots(a.id)).slice(0, recorded.length).map((s) => s.equity),
       [100, 100, 100, 1100, 100, 100, 100, 100],
+    );
+  });
+
+  test('an entry made while the chart is redrawn keeps its own valuation', async () => {
+    const { id } = await f.player();
+    await f.snapshot(id, 50, '1');
+    const { db } = stack;
+    let reads = 0;
+    const query = async (sql: string, values: unknown[]) => {
+      // Between reading the ledger and reading the valuations.
+      if (/^SELECT id,at::text.* FROM snapshots/.test(sql) && !reads++) {
+        await f.add(id, 0, cash('withdrawal', '30'));
+        await f.snapshot(id, 0, '70');
+      }
+      return db.query(sql, values);
+    };
+    const pool = { query, connect: () => db.connect() } as unknown as typeof db;
+    assert.equal(await rebuildSnapshots(pool, id, ago(60).toISOString()), 1);
+    assert.ok(reads);
+    assert.deepEqual(
+      (await f.snapshots(id)).map((s) => s.equity),
+      [100, 70],
     );
   });
 
