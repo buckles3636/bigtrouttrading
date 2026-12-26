@@ -6,6 +6,7 @@ import { money } from '../format';
 import { closingTicker } from '../schedule';
 import { settings } from '../settings';
 import type { Pond, Portfolio } from '../types';
+import { EmailReminder } from './Account';
 import { Positions } from './Positions';
 import { ReviewDesk } from './ReviewDesk';
 import { Tape } from './Tape';
@@ -19,6 +20,7 @@ type DashboardProps = {
   tab: Tab;
   onTab: (tab: Tab) => void;
   onPublish: () => void;
+  onOpenAccount: () => void;
   onClosePosition: (holding: Holding) => void;
   onOpenTicker: () => void;
   onDeleteTrade: (tradeId: string) => void;
@@ -109,6 +111,7 @@ export function Dashboard(props: DashboardProps) {
           </a>
         )}
       </section>
+      {pond && settings.mail && <EmailReminder me={pond.me} onOpen={props.onOpenAccount} />}
       {pond && <Summary me={me} />}
       <p className="scoring-note">
         A rebuy happens once, at the moment total competition value (including retained withdrawals)

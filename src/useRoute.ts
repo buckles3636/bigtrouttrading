@@ -40,5 +40,15 @@ export function useRoute() {
     return () => window.removeEventListener('hashchange', change);
   }, []);
 
-  return { route, tickerOpen, openTicker, closeTicker };
+  /** Shows another page without a history entry, dropping whatever the address held. */
+  const replaceRoute = useCallback((next: string) => {
+    history.replaceState(null, '', location.pathname + location.search);
+    setRoute(next);
+  }, []);
+  // A link's token must not stay in the address bar or the history.
+  useEffect(() => {
+    if (/^#(reset|verify)\//.test(route)) replaceRoute(route);
+  }, [route]);
+
+  return { route, replaceRoute, tickerOpen, openTicker, closeTicker };
 }
