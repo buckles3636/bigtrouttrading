@@ -125,7 +125,7 @@ export async function publicProfile(
     ...extra,
   };
 }
-export function publicSettlement(x: Settlement) {
+function publicSettlement(x: Settlement) {
   const i = x.instrument;
   return {
     id: x.id,
@@ -138,7 +138,7 @@ export function publicSettlement(x: Settlement) {
     realized: x.realized,
   };
 }
-export function publicPosition(x: Position) {
+function publicPosition(x: Position) {
   const i = x.instrument;
   return {
     id: x.id,

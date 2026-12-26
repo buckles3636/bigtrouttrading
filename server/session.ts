@@ -10,7 +10,7 @@ const DAY = 86400;
 const SESSION_SECONDS = 30 * DAY;
 const ADMIN_SESSION_SECONDS = DAY / 2;
 
-export type User = {
+type User = {
   id: string;
   name: string;
   role: string;

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { hashToken } from './auth.ts';
 import { normalizeName } from './names.ts';
 
-export const MIN_PASSWORD_LENGTH = 6;
+const MIN_PASSWORD_LENGTH = 6;
 // Length only: no character classes, blocklist, or joining-password exclusion.
 export const passwordSchema = z
   .string()
@@ -13,7 +13,7 @@ export const passwordSchema = z
 /** The administrator can change everybody's money. */
 export const minPasswordLength = (role: string) => (role === 'admin' ? 12 : MIN_PASSWORD_LENGTH);
 export const emailSchema = z.string().trim().max(254).pipe(z.email('Enter a valid email address'));
-export const consentRoutes = new Set([
+const consentRoutes = new Set([
   '/api/events',
   '/api/void-trade',
   '/api/marks',

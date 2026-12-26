@@ -9,7 +9,7 @@ const BACKOFF = [30, 120, 300, 600];
 // Restarting tries again, but not endlessly when something keeps restarting us.
 const REFUSALS_BEFORE_COOLDOWN = 5;
 
-export type MailErrorClass =
+type MailErrorClass =
   | 'sign-in refused'
   | 'no secure connection'
   | 'cannot connect'
@@ -17,7 +17,7 @@ export type MailErrorClass =
   | 'temporary server problem'
   | 'unknown';
 
-export function classifyMailError(error: unknown): MailErrorClass {
+function classifyMailError(error: unknown): MailErrorClass {
   const {
     code = '',
     originalCode = '',
