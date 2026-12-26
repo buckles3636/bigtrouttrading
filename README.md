@@ -30,12 +30,12 @@ Self-hosted trading competition tracker with a shared trade tape, live valuation
 
 <table>
   <tr>
-    <td><img src="docs/images/profile.webp" alt="Player profile showing gain and loss chart areas and a stepped rebuy baseline"></td>
-    <td><img src="docs/images/ticker.webp" alt="Fullscreen ticker grid displaying all eight demo players and their live charts"></td>
+    <td align="center"><img src="docs/images/profile.webp" alt="Player profile showing gain and loss chart areas and a stepped rebuy baseline"><br><sub>Player profile</sub></td>
+    <td align="center"><img src="docs/images/ticker.webp" alt="Fullscreen ticker grid displaying all eight demo players and their live charts"><br><sub>Fullscreen ticker</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/images/admin-edit.webp" alt="Admin correction preview modal comparing a player's value, gain, and rank before and after an edit"></td>
-    <td align="center"><img src="docs/images/phone.webp" alt="Mobile standings view on a 390 px screen showing ranked player cards and charts" width="210"></td>
+    <td align="center"><img src="docs/images/admin-edit.webp" alt="Admin correction preview modal comparing a player's value, gain, and rank before and after an edit"><br><sub>Admin edit preview</sub></td>
+    <td align="center"><img src="docs/images/phone.webp" alt="Mobile standings view on a 390 px screen showing ranked player cards and charts" width="145"><br><sub>Phone view</sub></td>
   </tr>
 </table>
 
