@@ -34,14 +34,17 @@ if [ ! -f "$env_file" ]; then
   [ -z "$demo" ] || start=$(utc $((now - 88 * 86400)))
   (
     umask 077
-    sed -e "s|^REGISTRATION_PASSWORD=\$|REGISTRATION_PASSWORD=$(secret 8)|" \
-      -e "s|^COMPETITION_START=\$|COMPETITION_START=$start|" \
-      -e "s|^COMPETITION_END=\$|COMPETITION_END=$end|" \
-      -e "s|^DB_PASSWORD=\$|DB_PASSWORD=$(secret 32)|" \
-      -e "s|^API_DB_PASSWORD=\$|API_DB_PASSWORD=$(secret 32)|" \
-      -e "s|^WORKER_DB_PASSWORD=\$|WORKER_DB_PASSWORD=$(secret 32)|" \
-      -e "s|^RATE_LIMIT_SECRET=\$|RATE_LIMIT_SECRET=$(secret 32)|" \
-      .env.example >"$env_file.new"
+    # printf is built into the shell, so no secret shows up in the process list.
+    while IFS= read -r line; do
+      case $line in
+        REGISTRATION_PASSWORD=) line=$line$(secret 8) ;;
+        COMPETITION_START=) line=$line$start ;;
+        COMPETITION_END=) line=$line$end ;;
+        DB_PASSWORD= | API_DB_PASSWORD= | WORKER_DB_PASSWORD= | RATE_LIMIT_SECRET=)
+          line=$line$(secret 32) ;;
+      esac
+      printf '%s\n' "$line"
+    done <.env.example >"$env_file.new"
   )
   mv "$env_file.new" "$env_file"
   echo "Created $env_file with new secrets."
