@@ -25,7 +25,23 @@ password = private["DEV_DB_PASSWORD" if a.sandbox else "DB_PASSWORD"]
 compose = ["docker", "compose"]
 if a.sandbox:
     compose += ["--env-file", ".dev.env", "-f", "compose.dev.yaml"]
-resolved = json.loads(subprocess.check_output([*compose, "config", "--format", "json"], cwd=root))
+# A first migration runs before the runtime secrets exist. Compose insists on them, and none is
+# read here.
+unused = dict.fromkeys(
+    (
+        "API_DB_PASSWORD",
+        "WORKER_DB_PASSWORD",
+        "RATE_LIMIT_SECRET",
+        "REGISTRATION_PASSWORD",
+        "DEV_REGISTRATION_PASSWORD",
+    ),
+    "unused",
+)
+resolved = json.loads(
+    subprocess.check_output(
+        [*compose, "config", "--format", "json"], cwd=root, env={**os.environ, **unused}
+    )
+)
 competition = {
     k: v
     for k, v in resolved["services"]["api"]["environment"].items()
