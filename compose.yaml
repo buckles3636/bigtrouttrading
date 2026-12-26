@@ -28,7 +28,8 @@ x-competition: &competition
   ALPACA_OPTION_FEED: ${ALPACA_OPTION_FEED:-indicative}
 x-rules: &rules
   type: bind
-  source: ${RULES_FILE:-./docs/RULES.md}
+  # Required, so an upgrade cannot silently change the rules players accepted.
+  source: ${RULES_FILE:?Set RULES_FILE. New install, ./docs/RULES.md. Upgrade, a copy of the rules your players accepted}
   target: /app/rules/RULES.md
   read_only: true
   bind: { create_host_path: false }
@@ -112,8 +113,9 @@ services:
       <<: *competition
       DATABASE_URL: postgres://trout_worker@db:5432/${DB_NAME:-bigtrout}
       PGPASSWORD: ${WORKER_DB_PASSWORD}
-      ALPACA_KEY: ${ALPACA_KEY:-}
-      ALPACA_SECRET: ${ALPACA_SECRET:-}
+      # May be empty but must be listed, so an upgrade cannot silently lose a key.
+      ALPACA_KEY: ${ALPACA_KEY?Add ALPACA_KEY= to your env file. Older installs kept the key in .secrets/alpaca.json}
+      ALPACA_SECRET: ${ALPACA_SECRET?Add ALPACA_SECRET= to your env file. Older installs kept the secret in .secrets/alpaca.json}
       SMTP_URL: ${SMTP_URL:-}
       MAIL_FROM: ${MAIL_FROM:-}
     volumes: [*rules]

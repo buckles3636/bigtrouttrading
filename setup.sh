@@ -50,6 +50,11 @@ if [ ! -f "$env_file" ]; then
   echo "Created $env_file with new secrets."
 fi
 
+if [ -f .secrets/alpaca.json ] && ! grep -q '^ALPACA_KEY=.' "$env_file"; then
+  echo "Copy the key and secret in .secrets/alpaca.json to ALPACA_KEY and ALPACA_SECRET in $env_file, then delete that file." >&2
+  exit 1
+fi
+
 # The containers run as their own user and must be able to read the rules.
 chmod a+r docs/RULES.md 2>/dev/null || true
 
