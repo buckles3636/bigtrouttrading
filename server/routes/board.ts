@@ -107,7 +107,9 @@ export function boardRoutes(app: FastifyInstance) {
     );
     return conditionalJSON(req, reply, {
       me,
-      ...(me?.role === 'admin' && !config.sandbox ? { backup: backupStatus() } : {}),
+      ...(me?.role === 'admin' && !config.sandbox && config.backupStatusFile
+        ? { backup: backupStatus() }
+        : {}),
       sandbox: config.sandbox,
       needsRulesAcceptance: me ? !hasConsent(me.rules_version) : false,
       alpacaConfigured: me ? config.alpaca.configured : false,

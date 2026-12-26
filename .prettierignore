@@ -1,6 +1,5 @@
 dist
 dist-dev
-dist-vercel
 backups
 package-lock.json
 # Rules text is hashed for consent; never reformat it.

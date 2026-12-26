@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { config } from './config.ts';
 export function backupStatus() {
   try {
-    const data = JSON.parse(readFileSync(config.backupStatusFile, 'utf8'));
+    const data = JSON.parse(readFileSync(config.backupStatusFile!, 'utf8'));
     const healthy =
       data.backupOK === true &&
       data.restoreOK === true &&

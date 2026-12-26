@@ -1,30 +1,6 @@
-import { readFileSync } from 'node:fs';
 import Decimal from 'decimal.js';
 import { config } from './config.ts';
 import type { Instrument, Quote } from './ledger.ts';
-type Credentials = {
-  key: string;
-  secret: string;
-  stockFeed: 'iex' | 'sip';
-  optionFeed: 'indicative' | 'opra';
-};
-export function alpacaConfig(): Credentials | null {
-  try {
-    const c = JSON.parse(readFileSync(config.alpaca.credentialsFile, 'utf8'));
-    if (
-      typeof c.key !== 'string' ||
-      !c.key ||
-      typeof c.secret !== 'string' ||
-      !c.secret ||
-      !['iex', 'sip'].includes(c.stockFeed) ||
-      !['indicative', 'opra'].includes(c.optionFeed)
-    )
-      return null;
-    return c;
-  } catch {
-    return null;
-  }
-}
 export function quoteFromAlpaca(q: any, source: string): Quote {
   if (
     !q ||
@@ -47,15 +23,15 @@ export function quoteFromAlpaca(q: any, source: string): Quote {
   };
 }
 export async function alpacaQuote(i: Instrument): Promise<Quote> {
-  const c = alpacaConfig();
-  if (!c) throw new Error('Alpaca credentials are not configured');
+  const { key, secret, stockFeed, optionFeed } = config.alpaca;
+  if (!key || !secret) throw new Error('Alpaca credentials are not configured');
   const option = i.kind === 'option';
-  const feed = option ? c.optionFeed : c.stockFeed;
+  const feed = option ? optionFeed : stockFeed;
   const path = option
     ? `/v1beta1/options/quotes/latest?symbols=${encodeURIComponent(i.providerId)}&feed=${feed}`
     : `/v2/stocks/${encodeURIComponent(i.providerId)}/quotes/latest?feed=${feed}`;
   const r = await fetch('https://data.alpaca.markets' + path, {
-    headers: { 'APCA-API-KEY-ID': c.key, 'APCA-API-SECRET-KEY': c.secret },
+    headers: { 'APCA-API-KEY-ID': key, 'APCA-API-SECRET-KEY': secret },
     signal: AbortSignal.timeout(10000),
     redirect: 'error',
   });

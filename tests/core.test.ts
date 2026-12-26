@@ -43,8 +43,8 @@ const trade = (quantity: string, price: string, fee = '0', instrument = stock) =
 const marks = (price: string) => ({
   A: { price, asOf: new Date().toISOString(), source: 'test', quality: 'manual' as const },
 });
-test('Odessa and Marlow and legitimate names pass', () => {
-  for (const n of ['Odessa', 'Marlow', 'Anne-Marie', 'O’Connor', 'José García', '李明'])
+test('legitimate names pass', () => {
+  for (const n of ['Odessa Quill', 'Marlow Finch', 'Anne-Marie', 'O’Connor', 'José García', '李明'])
     assert.ok(normalizeName(n).name);
   assert.equal(normalizeName(' MARLOW ').key, 'marlow');
 });
@@ -138,10 +138,11 @@ test('invalid decimals, instrument metadata and duplicate capital rejected', () 
     calculate([initial, trade('1', '1'), trade('1', '1', '0', { ...stock, multiplier: '100' })]),
   );
 });
-test('all original numbered rules are available for consent', () => {
+test('all numbered rules are available for consent, with every placeholder filled', () => {
   for (let i = 1; i <= 14; i++) assert.ok(rulesText.includes(`## ${i}.`));
   assert.equal(rulesVersion.length, 64);
-  assert.ok(rulesText.includes('$140 - $185 = -$45'));
+  assert.ok(rulesText.includes('$20 Rebuy Rule'));
+  assert.ok(!rulesText.includes('{{'));
 });
 
 test('withdrawn cash remains prize assets and prevents a false rebuy trigger', () => {
