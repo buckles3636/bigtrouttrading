@@ -8,14 +8,13 @@ import { settings } from '../settings';
 import type { Pond, Portfolio } from '../types';
 import { EmailReminder } from './Account';
 import { Positions } from './Positions';
-import { ReviewDesk } from './ReviewDesk';
 import { Tape } from './Tape';
 
-export type Tab = 'pond' | 'portfolio' | 'tape' | 'review';
+export type Tab = 'pond' | 'portfolio' | 'tape';
 
 type DashboardProps = {
   view: Pond;
-  /** Set only for a signed-in player. */
+  /** Set only when signed in. */
   pond: Pond | null;
   tab: Tab;
   onTab: (tab: Tab) => void;
@@ -25,12 +24,10 @@ type DashboardProps = {
   onOpenTicker: () => void;
   onDeleteTrade: (tradeId: string) => void;
   deleting: boolean;
-  onMarkSaved: (message: string) => Promise<void>;
-  onError: (message: string) => void;
 };
 
 function tabsFor(pond: Pond | null): [Tab, string][] {
-  if (!pond)
+  if (!pond?.me.player)
     return [
       ['pond', 'The pond'],
       ['tape', 'Big Trout Tape'],
@@ -39,7 +36,6 @@ function tabsFor(pond: Pond | null): [Tab, string][] {
     ['pond', 'The pond'],
     ['portfolio', 'My positions'],
     ['tape', 'Big Trout Tape'],
-    ...(pond.me.role === 'admin' ? [['review', 'Review desk'] as [Tab, string]] : []),
   ];
 }
 
@@ -94,7 +90,11 @@ export function Dashboard(props: DashboardProps) {
           </h1>
           <p className="muted">Every position. Every move. Everybody watching.</p>
         </div>
-        {pond ? (
+        {pond && !pond.me.player ? (
+          <a className="primary" href="#admin">
+            Admin desk →
+          </a>
+        ) : pond ? (
           <button className="primary" onClick={props.onPublish}>
             + Publish a trade
           </button>
@@ -112,7 +112,7 @@ export function Dashboard(props: DashboardProps) {
         )}
       </section>
       {pond && settings.mail && <EmailReminder me={pond.me} onOpen={props.onOpenAccount} />}
-      {pond && <Summary me={me} />}
+      {pond?.me.player && <Summary me={me} />}
       <p className="scoring-note">
         A rebuy happens once, at the moment total competition value (including retained withdrawals)
         drops below ${rebuyBelow}: cash is added to bring it back to ${stake} and counted as money
@@ -131,6 +131,7 @@ export function Dashboard(props: DashboardProps) {
             {title}
           </button>
         ))}
+        {pond?.me.role === 'admin' && <a href="#admin">Admin</a>}
         <span>
           {sandboxBuild ? 'Updates every ~15 seconds' : 'Refreshes every 15s · Prices every ~60s'}
         </span>
@@ -145,11 +146,8 @@ export function Dashboard(props: DashboardProps) {
           </div>
         </>
       )}
-      {pond && tab === 'portfolio' && (
+      {pond?.me.player && tab === 'portfolio' && (
         <Positions me={me} onRecord={props.onPublish} onClosePosition={props.onClosePosition} />
-      )}
-      {tab === 'review' && pond?.me.role === 'admin' && (
-        <ReviewDesk pond={pond} onSaved={props.onMarkSaved} onError={props.onError} />
       )}
       {tab === 'tape' && (
         <Tape

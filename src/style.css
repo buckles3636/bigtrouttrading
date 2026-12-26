@@ -1585,3 +1585,204 @@ footer {
   color: #f1cf7a;
   border-color: #7d6a35;
 }
+
+/* Admin desk */
+.admin {
+  padding-top: 30px;
+}
+.admin .eyebrow {
+  margin-top: 34px;
+}
+.admin h1 {
+  font-size: clamp(38px, 6vw, 64px);
+}
+.tabs a {
+  padding: 15px 0;
+  font-size: 13px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.tabs a:hover {
+  color: var(--green);
+}
+.admin-filter {
+  display: grid;
+  grid-template-columns: 220px 1fr auto;
+  align-items: end;
+  gap: 0 18px;
+}
+.admin-filter .check {
+  margin-bottom: 30px;
+}
+.admin .fine,
+.modal .fine.left {
+  text-align: left;
+}
+.admin-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.admin-list + .secondary {
+  margin-top: 18px;
+}
+.admin-row {
+  display: grid;
+  align-items: center;
+  gap: 8px 20px;
+  padding: 18px 0;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.admin-row > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.admin-row p {
+  margin: 4px 0;
+  font-size: 13px;
+}
+.admin-row small {
+  margin-top: 5px;
+}
+.admin-row time {
+  font-size: 11px;
+  color: var(--muted);
+}
+.entry-row,
+.log-row {
+  grid-template-columns: 1fr auto;
+}
+.entry-row.removed p {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.log-row {
+  align-items: start;
+}
+.log-row time {
+  text-align: right;
+}
+.player-row {
+  grid-template-columns: 1.6fr 1fr 1fr auto;
+}
+.player-email .tag {
+  display: inline-block;
+  margin-top: 4px;
+}
+.row-actions {
+  display: flex;
+  gap: 8px;
+}
+s {
+  color: var(--muted);
+}
+.change-lines {
+  padding: 14px 16px;
+  margin: 0 0 20px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #0a1711;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.change-lines p {
+  margin: 0;
+}
+.change-lines b + p,
+.change-lines p + p {
+  margin-top: 4px;
+}
+.before-after {
+  margin-bottom: 20px;
+}
+.before-after td,
+.before-after th {
+  width: 33%;
+}
+.before-after td {
+  font-size: 15px;
+}
+.before-after td:last-child {
+  font-weight: 700;
+}
+.warnings {
+  margin: 0 0 20px;
+  padding: 0 0 0 18px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #f1cf7a;
+}
+.leverage {
+  display: block;
+}
+.leverage .check {
+  margin: 10px 0 0;
+}
+.leverage p {
+  margin: 0;
+}
+.modal form .back {
+  width: 100%;
+  margin-top: 10px;
+}
+.one-time-link {
+  margin-bottom: 18px;
+  font:
+    12px ui-monospace,
+    monospace;
+}
+.mail-facts {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+  margin: 0;
+}
+.mail-facts > div {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.mail-facts dt {
+  font: 9px monospace;
+  letter-spacing: 1px;
+  color: var(--muted);
+}
+.mail-facts dd {
+  margin: 10px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.correction {
+  line-height: 1.8;
+}
+.correction > span:last-child:not(.tag) {
+  display: block;
+}
+@media (max-width: 650px) {
+  .admin-filter {
+    grid-template-columns: 1fr;
+  }
+  .admin-filter .check {
+    margin-bottom: 18px;
+  }
+  .entry-row,
+  .log-row {
+    grid-template-columns: 1fr;
+  }
+  .log-row time {
+    text-align: left;
+  }
+  .player-row {
+    grid-template-columns: 1fr 1fr;
+  }
+  .player-row > .row-actions {
+    grid-area: 1 / 2;
+    justify-content: end;
+  }
+  .mail-facts {
+    grid-template-columns: 1fr 1fr;
+  }
+}

@@ -1,4 +1,6 @@
+import { CorrectionNote, type Correction } from '../components/CorrectionNote';
 import { SettlementLine, TradeValueLine, type SettlementRow } from '../components/TradeValue';
+import { entryText } from '../entry-text';
 import { money, when } from '../format';
 import type { Pond } from '../types';
 
@@ -54,11 +56,7 @@ function EventRow({ e, view, myId, nameOf, busy, onDelete }: TapeProps & { e: an
       <span className="tape-symbol">{isTrade ? '↗' : '≋'}</span>
       <div>
         <PlayerLink id={e.userId} name={nameOf(e.userId)} />
-        <p>
-          {isTrade
-            ? `${Number(data.quantity) < 0 ? 'Sold' : 'Bought'} ${String(data.quantity).replace('-', '')} ${data.instrument.label} at ${money(data.price)}`
-            : `${data.type.toUpperCase()} · ${money(data.amount)}`}
-        </p>
+        <p>{entryText(data)}</p>
         {isTrade && !e.voidedAt && (
           <TradeValueLine value={view.tapeValues?.[e.id]} quantity={data.quantity} />
         )}
@@ -68,13 +66,15 @@ function EventRow({ e, view, myId, nameOf, busy, onDelete }: TapeProps & { e: an
           </small>
         )}
         {data.note && <small>{data.note}</small>}
-        {e.voidedAt ? (
+        <CorrectionNote correction={e.correction} />
+        {e.correction?.kind === 'removed' ? null : e.voidedAt ? (
           <small className="negative">
             REMOVED · {e.voidReason} · {when(e.voidedAt)}
           </small>
         ) : (
           e.userId === myId &&
-          isTrade && (
+          isTrade &&
+          !e.correction && (
             <button className="quiet" disabled={busy} onClick={() => onDelete(e.id)}>
               Delete incorrect trade
             </button>
