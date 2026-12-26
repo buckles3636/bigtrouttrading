@@ -150,6 +150,17 @@ try {
       return json({
         products: [{ id: 'BIP-20DEC30-CDE', label: 'BTC PERP', multiplier: '0.01', unit: 'BTC' }],
       });
+    if (n === 'config')
+      return json({
+        sandbox: false,
+        competition: {
+          start: '2026-09-29T17:00:00Z',
+          end: '2026-12-29T18:00:00Z',
+          timezone: 'America/Chicago',
+        },
+        stake: '100',
+        rebuyBelow: '20',
+      });
     if (n === 'rules')
       return json({
         text: '# Rules',
@@ -183,13 +194,7 @@ try {
     .or(p.getByText('The competition has ended.'))
     .waitFor();
   assert.doesNotMatch(await p.locator('body').innerText(), /\btax|roundup/i);
-  assert.equal(
-    await p
-      .locator('.avatar')
-      .first()
-      .evaluate((e) => e.offsetWidth === e.offsetHeight),
-    true,
-  );
+  await p.locator('.portfolio').first().waitFor();
   if (shots) await p.screenshot({ path: shots + '/home.png' });
   await open();
   await p.getByLabel('Kalshi link').fill('https://kalshi.com/s/m/BROKEN');

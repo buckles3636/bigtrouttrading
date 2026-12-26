@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import {
   areaPath,
   baselinePath,
-  dateTicks,
+  dateTicks as ticks,
   linePaths,
   runs,
   summarize,
   tickerRows,
   tickLabel,
-  toPoints,
+  toPoints as points,
   valueDomain,
   valueTicks,
   type HistoryPoint,
@@ -17,6 +17,9 @@ import {
 import { signedUsd } from '../src/format.ts';
 import { withCurrent } from '../server/board.ts';
 import { calculate, type Event } from '../server/ledger.ts';
+const toPoints = (history: Parameters<typeof points>[0]) => points(history, 100);
+const dateTicks = (start: number, end: number, max: number) =>
+  ticks(start, end, max, 'America/Chicago');
 const T0 = Date.parse('2026-10-01T00:00:00Z'),
   at = (m: number) => new Date(T0 + m * 60000).toISOString();
 const h = (

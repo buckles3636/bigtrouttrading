@@ -6,6 +6,3 @@ package-lock.json
 # Rules text is hashed for consent; never reformat it.
 docs
 *.md
-# Temporary: formatted with the frontend.
-src
-index.html

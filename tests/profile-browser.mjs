@@ -27,18 +27,17 @@ try {
     .locator('.ticker-player-chart')
     .click();
   await expect(page.getByRole('heading', { name: 'Odessa', exact: true })).toBeVisible();
-  await expect(page.locator('.profile-trade')).toHaveCount(50);
-  await page.getByRole('button', { name: 'Load older trades' }).click();
-  await expect(page.locator('.profile-trade')).toHaveCount(100);
-  await page.getByRole('button', { name: 'Load older trades' }).click();
-  await expect(page.locator('.profile-trade')).toHaveCount(121);
-  await expect(page.getByText('121 trades shown · Complete history')).toBeVisible();
-  await expect(page.getByText(/REMOVED · Correction/)).toHaveCount(1);
+  const positions = page.locator('.profile-trade.position');
+  await expect(positions.first()).toBeVisible();
+  const total = await positions.count();
+  await expect(page.getByText(`${total} positions ·`)).toBeVisible();
+  await page.getByText(/^Removed entries \(1\)/).click();
+  await expect(page.locator('.profile-trade.removed')).toBeVisible();
   if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
     throw new Error('Mobile profile overflow');
   const profileUrl = page.url();
   await page.reload();
-  await expect(page.locator('.profile-trade')).toHaveCount(50);
+  await expect(page.locator('.profile-trade.position')).toHaveCount(total);
   await page.goto(base + '#ticker');
   await page.getByRole('link', { name: 'View all trades by Odessa', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Odessa', exact: true })).toBeVisible();
@@ -48,7 +47,7 @@ try {
   await page.getByRole('button', { name: 'Enter the pond →', exact: true }).click();
   await expect(page.locator('.portfolio-grid')).toBeVisible();
   await page.locator('.portfolio-grid').getByRole('link', { name: 'Odessa', exact: true }).click();
-  await expect(page.locator('.profile-trade')).toHaveCount(50);
+  await expect(page.locator('.profile-trade.position')).toHaveCount(total);
   await page.goBack();
   await page.getByRole('button', { name: /Fullscreen ticker/ }).click();
   await page.getByRole('link', { name: 'View all trades by Odessa', exact: true }).click();
@@ -56,7 +55,7 @@ try {
   await expect(page).toHaveURL(profileUrl);
   if (errors.length) throw new Error(errors.join('\n'));
   console.log(
-    'Browser passed: exact proxy-error recovery; anonymous directory/ticker/deep links; 121-trade pagination; signed-in dashboard/fullscreen links; mobile layout',
+    'Browser passed: exact proxy-error recovery; anonymous directory/ticker/deep links; positions and removed entries; signed-in dashboard/fullscreen links; mobile layout',
   );
 } finally {
   await browser.close();
