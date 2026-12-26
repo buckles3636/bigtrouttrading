@@ -1,6 +1,9 @@
 name: bigtrout
+x-logging: &logs
+  driver: local
+  options: {max-size: '10m', max-file: '3'}
 x-hardening: &hardening
-  restart: unless-stopped
+  image: ${APP_IMAGE:-${COMPOSE_PROJECT_NAME:-bigtrout}-app}
   init: true
   read_only: true
   cap_drop: [ALL]
@@ -9,17 +12,26 @@ x-hardening: &hardening
   mem_limit: 384m
   cpus: 1.0
   tmpfs: ['/tmp:rw,noexec,nosuid,size=32m,uid=1000,gid=1000,mode=1700']
-  logging: &logs
-    driver: local
-    options: { max-size: '10m', max-file: '3' }
+  logging: *logs
+# Settings every app container needs to agree on.
 x-competition: &competition
+  APP_ENV: ${APP_ENV:-production}
   COMPETITION_START: ${COMPETITION_START:-}
   COMPETITION_END: ${COMPETITION_END:-}
   TIMEZONE: ${TIMEZONE:-}
   STAKE: ${STAKE:-}
   REBUY_BELOW: ${REBUY_BELOW:-}
-  RULES_FILE: ${RULES_FILE:-}
+  RULES_FILE: /app/rules/RULES.md
   ACCEPTED_RULES_VERSIONS: ${ACCEPTED_RULES_VERSIONS:-}
+  ALPACA_CONFIGURED: ${ALPACA_KEY:+${ALPACA_SECRET:+true}}
+  ALPACA_STOCK_FEED: ${ALPACA_STOCK_FEED:-iex}
+  ALPACA_OPTION_FEED: ${ALPACA_OPTION_FEED:-indicative}
+x-rules: &rules
+  type: bind
+  source: ${RULES_FILE:-./docs/RULES.md}
+  target: /app/rules/RULES.md
+  read_only: true
+  bind: {create_host_path: false}
 services:
   db:
     image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
@@ -30,66 +42,80 @@ services:
     security_opt: [no-new-privileges:true]
     logging: *logs
     environment:
-      POSTGRES_DB: bigtrout
-      POSTGRES_USER: bigtrout
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME:-bigtrout}
+      POSTGRES_USER: ${DB_OWNER:-bigtrout}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Run ./setup.sh or set DB_PASSWORD}
     volumes: [database:/var/lib/postgresql/data]
     healthcheck:
-      test: [CMD-SHELL, 'pg_isready -U bigtrout -d bigtrout']
+      # TCP, so the temporary server of a first start does not count as ready.
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 10s
-      start_period: 10s
+      start_period: 30s
       start_interval: 2s
       retries: 10
-  api:
+  # Runs once per `up`: the only container that gets the database owner password.
+  setup:
     <<: *hardening
-    image: bigtrout-runtime:hardened
     build: .
+    restart: 'no'
+    command: [node, scripts/setup.ts]
     environment:
       <<: *competition
-      DATABASE_URL: postgres://trout_api:${API_DB_PASSWORD:?Run scripts/provision-access.py}@db:5432/bigtrout
-      REGISTRATION_PASSWORD: ${REGISTRATION_PASSWORD:?Set registration password}
-      RATE_LIMIT_SECRET: ${RATE_LIMIT_SECRET:?Run scripts/provision-access.py}
-      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:8100}
-      APP_ALLOWED_ORIGINS: ${APP_ALLOWED_ORIGINS:-}
-      ALPACA_CONFIGURED: ${ALPACA_CONFIGURED:-false}
-      ALPACA_STOCK_FEED: ${ALPACA_STOCK_FEED:-iex}
-      ALPACA_OPTION_FEED: ${ALPACA_OPTION_FEED:-indicative}
-    volumes: ['./backup-status:/run/bigtrout-backup:ro']
-    ports: ['127.0.0.1:8100:8100']
+      DATABASE_URL: postgres://${DB_OWNER:-bigtrout}@db:5432/${DB_NAME:-bigtrout}
+      PGPASSWORD: ${DB_PASSWORD}
+      API_DB_PASSWORD: ${API_DB_PASSWORD:?Run ./setup.sh or set API_DB_PASSWORD}
+      WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:?Run ./setup.sh or set WORKER_DB_PASSWORD}
+    volumes: [*rules]
     depends_on:
-      db: { condition: service_healthy }
+      db: {condition: service_healthy}
+  api:
+    <<: *hardening
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      <<: *competition
+      DATABASE_URL: postgres://trout_api@db:5432/${DB_NAME:-bigtrout}
+      PGPASSWORD: ${API_DB_PASSWORD}
+      REGISTRATION_PASSWORD: ${REGISTRATION_PASSWORD:?Run ./setup.sh or set REGISTRATION_PASSWORD}
+      RATE_LIMIT_SECRET: ${RATE_LIMIT_SECRET:?Run ./setup.sh or set RATE_LIMIT_SECRET}
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:${PORT:-8100}}
+      APP_ALLOWED_ORIGINS: ${APP_ALLOWED_ORIGINS:-}
+      BACKUP_STATUS_FILE: ${BACKUP_STATUS_DIR:+/run/bigtrout-backup/status.json}
+    volumes:
+      - *rules
+      - type: bind
+        source: ${BACKUP_STATUS_DIR:-./backup-status}
+        target: /run/bigtrout-backup
+        read_only: true
+    ports: ['${BIND_ADDRESS:-127.0.0.1}:${PORT:-8100}:8100']
+    depends_on:
+      setup: {condition: service_completed_successfully}
     healthcheck:
-      test:
-        [
-          CMD,
-          node,
-          -e,
-          "fetch('http://127.0.0.1:8100/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
-        ]
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8100/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
-      start_period: 10s
+      start_period: 30s
       start_interval: 2s
       timeout: 5s
       retries: 3
   worker:
     <<: *hardening
-    image: bigtrout-runtime:hardened
+    pull_policy: never
+    restart: unless-stopped
     command: [node, server/worker.ts]
     environment:
       <<: *competition
-      DATABASE_URL: postgres://trout_worker:${WORKER_DB_PASSWORD:?Run scripts/provision-access.py}@db:5432/bigtrout
-      ALPACA_CREDENTIALS_FILE: /run/bigtrout/alpaca.json
-    volumes: ['./.secrets:/run/bigtrout:ro']
+      DATABASE_URL: postgres://trout_worker@db:5432/${DB_NAME:-bigtrout}
+      PGPASSWORD: ${WORKER_DB_PASSWORD}
+      ALPACA_KEY: ${ALPACA_KEY:-}
+      ALPACA_SECRET: ${ALPACA_SECRET:-}
+      SMTP_URL: ${SMTP_URL:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+    volumes: [*rules]
     depends_on:
-      api: { condition: service_healthy }
+      setup: {condition: service_completed_successfully}
+      api: {condition: service_healthy}
     healthcheck:
-      test:
-        [
-          CMD,
-          node,
-          -e,
-          "const fs=require('node:fs');process.exit(Date.now()-Number(fs.readFileSync('/tmp/worker-heartbeat','utf8'))<300000?0:1)",
-        ]
+      test: [CMD, node, -e, "const fs=require('node:fs');process.exit(Date.now()-Number(fs.readFileSync('/tmp/worker-heartbeat','utf8'))<300000?0:1)"]
       interval: 60s
       timeout: 5s
       start_period: 60s

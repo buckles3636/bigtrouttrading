@@ -2,16 +2,14 @@
 
 ## Competition Period
 
-The Big Trout Trading Competition runs for three months:
+Start: {{start}}
+End: {{end}}
 
-Start: September 29, 2026 at 12:00 PM
-End: December 29, 2026 at 12:00 PM
-
-All participants use Central Time (America/Chicago), including daylight saving time. The start is 17:00 UTC on September 29 and the end is 18:00 UTC on December 29.
+All participants use the {{timezone}} time zone, including daylight saving time.
 
 ## 1. Starting Capital
 
-Each participant begins with exactly $100 of their own money designated as competition capital.
+Each participant begins with exactly ${{stake}} of their own money designated as competition capital.
 
 ## 2. Objective
 
@@ -48,7 +46,7 @@ Participants may use multiple brokerage accounts, exchanges, wallets, or trading
 
 ## 4. Big Trout Tape — Immediate Trade Disclosure
 
-Every investment or trading position must be published to example.com immediately after the trade is executed.
+Every investment or trading position must be published to this site immediately after the trade is executed.
 
 The publication must contain enough information to identify the position, including:
 
@@ -65,7 +63,7 @@ An undisclosed position is not eligible to generate positive Competition Profit 
 
 ## 5. No Additional Capital
 
-Participants may not deposit additional outside money after the competition begins except when required by the $20 Rebuy Rule.
+Participants may not deposit additional outside money after the competition begins except when required by the ${{rebuyBelow}} Rebuy Rule.
 
 Referral bonuses, promotional credits, account-opening bonuses, gifts, or other outside value cannot be used to increase a participant's competition performance.
 
@@ -77,7 +75,7 @@ Withdrawing money does not remove it from the competition's accounting.
 
 Qualifying withdrawals remain attributed to the participant when calculating final performance so that withdrawing money cannot artificially reduce losses or manipulate the standings.
 
-Withdrawn competition cash that has not been reinvested remains in the prize pool and counts toward Competition Portfolio Value for the $20 Rebuy Rule. A losing participant must transfer this retained cash along with the remaining competition assets. Returning this cash to a trading account is not a new contribution and is not counted twice.
+Withdrawn competition cash that has not been reinvested remains in the prize pool and counts toward Competition Portfolio Value for the ${{rebuyBelow}} Rebuy Rule. A losing participant must transfer this retained cash along with the remaining competition assets. Returning this cash to a trading account is not a new contribution and is not counted twice.
 
 ## 7. Fees
 
@@ -87,9 +85,9 @@ This includes commissions, exchange fees, margin interest, funding charges, gas/
 
 A fee should not be counted twice if it is already reflected in the portfolio's reported value.
 
-## 8. $20 Rebuy Rule
+## 8. ${{rebuyBelow}} Rebuy Rule
 
-If a participant's total Competition Portfolio Value falls below $20 at any time, that participant must deposit enough additional personal money to restore the Competition Portfolio Value to exactly $100.
+If a participant's total Competition Portfolio Value falls below ${{rebuyBelow}} at any time, that participant must deposit enough additional personal money to restore the Competition Portfolio Value to exactly ${{stake}}.
 
 Rebuys are unlimited.
 
@@ -101,23 +99,9 @@ Rebuy funds become part of the Competition Portfolio and are subject to the winn
 
 ### Rebuy Example
 
-A participant:
+A participant starts with ${{stake}}. Their portfolio later falls below ${{rebuyBelow}}, so they contribute exactly the amount needed to restore it to ${{stake}}.
 
-Starts with $100.
-
-Falls to $15.
-
-They must contribute another $85 to restore the portfolio to $100.
-
-They later finish with $140.
-
-Their total contributed capital was $185.
-
-Therefore, their Competition Profit is:
-
-$140 - $185 = -$45
-
-They did not make a $40 profit.
+Their total contributed capital is now ${{stake}} plus that Rebuy, and both amounts are subtracted from their final value to calculate Competition Profit. Money added through a Rebuy is never a gain.
 
 ## 9. Anti-Dumping / Bona Fide Trading Rule
 
@@ -127,7 +111,7 @@ However, a participant may not intentionally destroy, gift, abandon, transfer aw
 
 Trades must have a bona fide profit-seeking purpose.
 
-The $20 Rebuy Rule applies regardless of why the participant's portfolio fell below $20.
+The ${{rebuyBelow}} Rebuy Rule applies regardless of why the participant's portfolio fell below ${{rebuyBelow}}.
 
 ## 10. No Tax Adjustment
 
@@ -135,7 +119,7 @@ Taxes are not part of this competition. Standings, Competition Profit, and the f
 
 ## 11. End-of-Competition Valuation
 
-At exactly 12:00 PM on December 29, 2026, the competition freezes.
+At the end time, {{end}}, the competition freezes.
 
 Open positions do not have to physically be sold solely for competition scoring.
 
@@ -149,7 +133,7 @@ Net Competition Profit =
 
 Ending Competition Portfolio Value
 + Competition Withdrawals
-- Initial $100 Capital
+- Initial ${{stake}} Capital
 - All Rebuys
 - All Competition Fees
 
