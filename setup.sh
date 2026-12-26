@@ -18,12 +18,9 @@ secret() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
 # GNU and BusyBox take -d @seconds, BSD and macOS take -r seconds.
 utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ; }
 day_in_tz() { TZ="$1" date -d "@$2" +%Y-%m-%d 2>/dev/null || TZ="$1" date -r "$2" +%Y-%m-%d; }
-noon_in_tz() {
-  secs=$(
-    TZ="$1" date -d "$2 12:00:00" +%s 2>/dev/null \
-      || TZ="$1" date -j -f '%Y-%m-%d %H:%M:%S' "$2 12:00:00" +%s
-  )
-  utc "$secs"
+noon_secs() {
+  TZ="$1" date -d "$2 12:00:00" +%s 2>/dev/null \
+    || TZ="$1" date -j -f '%Y-%m-%d %H:%M:%S' "$2 12:00:00" +%s
 }
 three_months_after() {
   echo "$1" | awk -F'-' '{
@@ -42,8 +39,13 @@ if [ ! -f "$env_file" ]; then
   start_day=$today
   # Invented history covers the 88 days before today.
   [ -z "$demo" ] || start_day=$(day_in_tz "$tz" $((now - 88 * 86400)))
-  start=$(noon_in_tz "$tz" "$start_day")
-  end=$(noon_in_tz "$tz" "$(three_months_after "$today")")
+  start_secs=$(noon_secs "$tz" "$start_day")
+  # If setup runs before local noon, open from yesterday's noon so trades are accepted right away.
+  if [ -z "$demo" ] && [ "$start_secs" -gt "$now" ]; then
+    start_secs=$(noon_secs "$tz" "$(day_in_tz "$tz" $((start_secs - 86400)))")
+  fi
+  start=$(utc "$start_secs")
+  end=$(utc "$(noon_secs "$tz" "$(three_months_after "$today")")")
   (
     umask 077
     # printf is built into the shell, so no secret shows up in the process list.

@@ -321,6 +321,9 @@ describe('API', { skip }, () => {
       assert.equal(valid.rowCount, 3);
       // The connection returned to the pool must still enforce its timeout.
       await assert.rejects(tight.query('SELECT pg_sleep(0.2)'), /statement timeout/);
+      // Overlapping migrations with a dropped index must serialize without deadlocking.
+      await stack.db.query('DROP INDEX quotes_received');
+      await Promise.all([migrate(tight), migrate(tight)]);
     } finally {
       await holder.query('ROLLBACK').catch(() => {});
       holder.release();

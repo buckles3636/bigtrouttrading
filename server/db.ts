@@ -54,7 +54,13 @@ export async function migrate(pool: pg.Pool = db) {
   try {
     // Migrations can build large indexes; clear the pool's request timeout for this connection.
     await client.query('SET statement_timeout = 0');
-    await client.query('SELECT pg_advisory_lock(20260928)');
+    // Poll instead of blocking in pg_advisory_lock: a blocked statement holds a snapshot that
+    // deadlocks against another migrator's CREATE INDEX CONCURRENTLY.
+    while (
+      !(await client.query<{ ok: boolean }>('SELECT pg_try_advisory_lock(20260928) AS ok')).rows[0]
+        .ok
+    )
+      await new Promise((done) => setTimeout(done, 100));
     locked = true;
     await client.query('BEGIN');
     inTx = true;

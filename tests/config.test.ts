@@ -157,6 +157,7 @@ test('setup.sh sets competition start and end to 12:00 in TIMEZONE', (t) => {
     assert.equal(env.TIMEZONE, zone);
     assert.equal(clockIn(env.COMPETITION_START, zone), '12:00 PM');
     assert.equal(clockIn(env.COMPETITION_END, zone), '12:00 PM');
-    assert.ok(Date.parse(env.COMPETITION_END) > Date.parse(env.COMPETITION_START));
+    assert.ok(Date.parse(env.COMPETITION_START) <= Date.now());
+    assert.ok(Date.parse(env.COMPETITION_END) > Date.now());
   }
 });
