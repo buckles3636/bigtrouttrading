@@ -16,6 +16,7 @@ x-hardening: &hardening
 # Settings every app container needs to agree on.
 x-competition: &competition
   APP_ENV: ${APP_ENV:-production}
+  APP_ORIGIN: ${APP_ORIGIN:-http://localhost:${PORT:-8100}}
   COMPETITION_START: ${COMPETITION_START:-}
   COMPETITION_END: ${COMPETITION_END:-}
   TIMEZONE: ${TIMEZONE:-}
@@ -79,8 +80,8 @@ services:
       PGPASSWORD: ${API_DB_PASSWORD}
       REGISTRATION_PASSWORD: ${REGISTRATION_PASSWORD:?Run ./setup.sh or set REGISTRATION_PASSWORD}
       RATE_LIMIT_SECRET: ${RATE_LIMIT_SECRET:?Run ./setup.sh or set RATE_LIMIT_SECRET}
-      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:${PORT:-8100}}
       APP_ALLOWED_ORIGINS: ${APP_ALLOWED_ORIGINS:-}
+      MAIL_CONFIGURED: ${SMTP_URL:+${MAIL_FROM:+true}}
       BACKUP_STATUS_FILE: ${BACKUP_STATUS_DIR:+/run/bigtrout-backup/status.json}
     volumes:
       - *rules

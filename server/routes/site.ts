@@ -12,6 +12,7 @@ export function siteRoutes(app: FastifyInstance) {
 
   app.get('/api/config', async (): Promise<PublicConfig> => ({
     sandbox: config.sandbox,
+    mail: config.mailConfigured,
     competition: config.competition,
     ...config.terms,
   }));

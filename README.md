@@ -7,6 +7,14 @@ A private investing competition: React frontend, Fastify API, PostgreSQL ledger 
 ./setup.sh --demo   # the same, filled with invented players
 ```
 
+## Mail
+
+Set `SMTP_URL` and `MAIL_FROM` in `.env` and run `./setup.sh` again. Players can then add an email address and reset a forgotten password themselves. Without mail, print a one-time reset link:
+
+```sh
+docker compose run --rm --no-deps setup node scripts/admin.ts reset "Player Name"
+```
+
 ## Development
 
 Use Node.js 24 and PostgreSQL, or Docker Compose.

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { boardCache } from './board.ts';
 import { config } from './config.ts';
 import { HttpError } from './http-error.ts';
+import { accountRoutes } from './routes/account.ts';
 import { adminRoutes } from './routes/admin.ts';
 import { authRoutes } from './routes/auth.ts';
 import { boardRoutes } from './routes/board.ts';
@@ -24,7 +25,8 @@ const CONTENT_SECURITY_POLICY =
 
 export async function buildApp() {
   const app = Fastify({
-    logger: true,
+    // Database errors quote the offending row, which can hold an address.
+    logger: { redact: ['err.detail', 'err.where'] },
     bodyLimit: 32768,
     requestTimeout: 15000,
     connectionTimeout: 15000,
@@ -88,6 +90,7 @@ export async function buildApp() {
   siteRoutes(app);
   marketRoutes(app);
   await authRoutes(app);
+  accountRoutes(app);
   boardRoutes(app);
   tradeRoutes(app);
   adminRoutes(app);
