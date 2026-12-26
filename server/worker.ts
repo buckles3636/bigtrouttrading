@@ -20,19 +20,23 @@ async function tick() {
   await db.query("DELETE FROM mail_log WHERE at<now()-interval '1 day'");
   if (Date.now() >= Date.parse(config.schedule.end)) return;
   const [all, previous] = await Promise.all([events(), quotes()]);
-  await parallelLimit(openPriceGroups(all, config.terms), 4, async ({ instrument, ids }) => {
-    try {
-      const q = await marketQuote(instrument);
-      for (const id of ids)
-        if (!sameQuote(previous[id], q))
-          await db.query(
-            'INSERT INTO quotes(instrument_id,price,as_of,source,quality) VALUES($1,$2,$3,$4,$5)',
-            [id, q.price, q.asOf, q.source, q.quality],
-          );
-    } catch (e) {
-      console.error('Quote update failed', instrument.id, (e as Error).message);
-    }
-  });
+  await parallelLimit(
+    openPriceGroups(all, config.terms, previous),
+    4,
+    async ({ instrument, ids }) => {
+      try {
+        const q = await marketQuote(instrument);
+        for (const id of ids)
+          if (!sameQuote(previous[id], q))
+            await db.query(
+              'INSERT INTO quotes(instrument_id,price,as_of,source,quality) VALUES($1,$2,$3,$4,$5)',
+              [id, q.price, q.asOf, q.source, q.quality],
+            );
+      } catch (e) {
+        console.error('Quote update failed', instrument.id, (e as Error).message);
+      }
+    },
+  );
   await transaction(recordValuations);
 }
 // Runs under the ledger lock, reading everything on the locked connection to avoid starving the pool.

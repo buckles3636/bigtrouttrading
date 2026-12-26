@@ -25,6 +25,7 @@ GRANT SELECT(id) ON users TO trout_worker;
 GRANT SELECT ON events,quotes,snapshots TO trout_worker;
 GRANT INSERT ON quotes,snapshots,events TO trout_worker;
 GRANT UPDATE(equity,profit,stale) ON snapshots TO trout_worker;
+GRANT SELECT(id,user_id) ON snapshot_rebuilds TO trout_api;
 GRANT SELECT,DELETE ON snapshot_rebuilds TO trout_worker;
 GRANT SELECT(expires_at),DELETE ON sessions,password_resets,email_checks TO trout_worker;
 GRANT SELECT(at),DELETE ON mail_log TO trout_worker;

@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS snapshot_rebuilds(id bigserial PRIMARY KEY,user_id uu
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
 CREATE TABLE IF NOT EXISTS quotes(id bigserial PRIMARY KEY,instrument_id text NOT NULL,price numeric NOT NULL CHECK(price>=0),as_of timestamptz NOT NULL,source text NOT NULL,quality text NOT NULL,received_at timestamptz NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS quotes_latest ON quotes(instrument_id,as_of DESC,id DESC);
+CREATE INDEX IF NOT EXISTS quotes_settled ON quotes(instrument_id,as_of) WHERE source='Kalshi settlement';
 CREATE INDEX IF NOT EXISTS quotes_received ON quotes(instrument_id,received_at);
 CREATE TABLE IF NOT EXISTS manual_marks(id uuid PRIMARY KEY,user_id uuid NOT NULL REFERENCES users(id),instrument_id text NOT NULL,price numeric NOT NULL,as_of timestamptz NOT NULL,evidence text NOT NULL,published_at timestamptz NOT NULL DEFAULT now());
 COMMIT;`);
@@ -103,7 +104,8 @@ export async function quotes(client: pg.Pool | pg.PoolClient = db) {
 // First time the worker observed each Kalshi settlement: used as the display date of synthetic "sold" rows.
 export async function settlementTimes(client: pg.Pool | pg.PoolClient = db) {
   const r = await client.query(
-    `SELECT instrument_id,min(as_of) AS at FROM quotes WHERE source='Kalshi settlement' GROUP BY instrument_id`,
+    `SELECT i.id AS instrument_id,q.as_of AS at FROM (SELECT DISTINCT data->'instrument'->>'id' AS id FROM events WHERE data->>'type'='trade') i
+     CROSS JOIN LATERAL (SELECT as_of FROM quotes WHERE instrument_id=i.id AND source='Kalshi settlement' ORDER BY as_of LIMIT 1) q`,
   );
   return Object.fromEntries(r.rows.map((x) => [x.instrument_id, x.at.toISOString()])) as Record<
     string,
