@@ -4,6 +4,7 @@ import {
   areaPath,
   baselinePath,
   dateTicks as ticks,
+  dateTicks as zoned,
   linePaths,
   runs,
   summarize,
@@ -159,6 +160,32 @@ test('date ticks land on Central Time boundaries across a clock change', () => {
     ['Oct', 'Nov', 'Dec'],
   );
   assert.deepEqual(dateTicks(start, start, 5), []);
+});
+test('date ticks follow the local clock in other zones', () => {
+  const at = (timeZone: string, from: string, to: string, max: number) =>
+    zoned(Date.parse(from), Date.parse(to), max, timeZone).map((d) => d.label);
+  // Half and three-quarter hour offsets.
+  assert.deepEqual(at('Asia/Kolkata', '2026-11-01T00:00:00Z', '2026-11-02T00:00:00Z', 8), [
+    '6 AM',
+    '9 AM',
+    '12 PM',
+    '3 PM',
+    '6 PM',
+    '9 PM',
+    'Nov 2',
+    '3 AM',
+  ]);
+  assert.ok(at('Asia/Kathmandu', '2026-11-01T00:00:00Z', '2026-11-01T06:00:00Z', 8).length > 2);
+  // East of Greenwich, midnight ticks across a clock change (Sydney springs forward on October 4).
+  assert.deepEqual(
+    zoned(
+      Date.parse('2026-10-01T00:00:00Z'),
+      Date.parse('2026-10-07T00:00:00Z'),
+      6,
+      'Australia/Sydney',
+    ).map((d) => new Date(d.t).toISOString().slice(11, 16)),
+    ['14:00', '14:00', '14:00', '13:00', '13:00', '13:00'],
+  );
 });
 test('the ticker uses every row fully for 1 to 16 players', () => {
   for (let n = 1; n <= 16; n++)

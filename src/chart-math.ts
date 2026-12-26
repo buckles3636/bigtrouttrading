@@ -181,8 +181,9 @@ export function dateTicks(
   const { offset, dayLabel, monthLabel, hourLabel, minuteLabel } = formatters(timeZone);
   for (const size of [MIN, 5 * MIN, 15 * MIN, 30 * MIN, HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR]) {
     if ((end - start) / size > max + 2) continue;
-    // Step finely so a clock change inside the range can't shift later ticks off the hour.
-    const step = Math.min(size, HOUR),
+    // Every UTC offset is a multiple of 15 minutes, so this step reaches local boundaries in all
+    // zones, and a clock change inside the range can't shift later ticks off them.
+    const step = Math.min(size, 15 * MIN),
       out = [];
     for (let t = Math.ceil(start / step) * step; t <= end; t += step) {
       const local = t + offset(t);
@@ -200,9 +201,9 @@ export function dateTicks(
     if (out.length <= max) return out;
   }
   const days: { t: number; local: Date; n: number }[] = [];
-  // Clocks change at 2 AM, so midnight still has the evening's offset.
+  // The second lookup corrects a first guess that fell on the far side of a clock change.
   for (let n = Math.floor((start + offset(start)) / DAY); ; n++) {
-    const t = n * DAY - offset(n * DAY);
+    const t = n * DAY - offset(n * DAY - offset(n * DAY));
     if (t > end) break;
     if (t >= start) days.push({ t, local: new Date(n * DAY), n });
   }
