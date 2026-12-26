@@ -168,7 +168,8 @@ export async function authRoutes(app: FastifyInstance) {
       if (!claimed.rowCount) throw new HttpError(400, BAD_RESET);
       await client.query('UPDATE users SET password_hash=$1 WHERE id=$2', [passwordHash, userId]);
       await client.query('DELETE FROM sessions WHERE user_id=$1', [userId]);
-      await cancelLinks(client, userId, ['reset']);
+      // An unconfirmed address could belong to whoever caused the reset.
+      await cancelLinks(client, userId, ['reset', 'check']);
       if (user.email && config.mailConfigured) await queuePasswordNotice(client, user);
       return { ok: true };
     });

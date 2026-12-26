@@ -54,6 +54,7 @@ export function createMailer(db: pg.Pool, account: NonNullable<Config['mail']>) 
     disableUrlAccess: true,
   });
   let ready = false,
+    waiting = false,
     stopped = false;
 
   /** One mail at a time; claiming it also schedules the retry, so a crash cannot lose or loop it. */
@@ -87,16 +88,17 @@ export function createMailer(db: pg.Pool, account: NonNullable<Config['mail']>) 
       await db.query('DELETE FROM mail_outbox WHERE id=$1', [mail.id]);
   }
 
-  /** Forgets an earlier refusal, unless refusals are piling up across restarts. */
+  /** Forgets an earlier refusal. When refusals pile up across restarts, waits out an hour first. */
   async function start() {
     const status = await db.query<{ stopped: boolean }>(
       `UPDATE mail_status SET stopped=auth_failures>=$1 AND auth_failed_at>now()-interval '1 hour' RETURNING stopped`,
       [REFUSALS_BEFORE_COOLDOWN],
     );
-    stopped = status.rows[0].stopped;
-    if (stopped)
-      console.error('Mail stays stopped for an hour: the server refused repeated sign-ins.');
-    ready = true;
+    const cooling = status.rows[0].stopped;
+    if (cooling && !waiting)
+      console.error('Mail waits for an hour: the server refused repeated sign-ins.');
+    waiting = cooling;
+    ready = !cooling;
   }
 
   return {
@@ -104,7 +106,7 @@ export function createMailer(db: pg.Pool, account: NonNullable<Config['mail']>) 
     async run() {
       if (!ready) await start();
       await db.query('DELETE FROM mail_outbox WHERE expires_at<=now()');
-      while (!stopped) {
+      while (ready && !stopped) {
         const mail = await claim();
         if (!mail) return;
         try {

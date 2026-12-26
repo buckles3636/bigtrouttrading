@@ -86,14 +86,16 @@ export async function queueEmailCheck(client: pg.PoolClient, to: Recipient) {
   return true;
 }
 
-/** Never refused: at the account's limit it waits for the hour to free a place. */
+/** Never refused: at either limit it waits for the hour to free a place. */
 export async function queuePasswordNotice(client: pg.PoolClient, to: Recipient) {
   await lockMail(client);
-  const blocking = await client.query<{ until: Date }>(
-    "SELECT at+interval '1 hour' AS until FROM mail_log WHERE user_id=$1 AND at>now()-interval '1 hour' ORDER BY at DESC OFFSET $2 LIMIT 1",
-    [to.id, MAILS_PER_ACCOUNT - 1],
+  const blocking = await client.query<{ until: Date | null }>(
+    `WITH recent AS (SELECT user_id,at FROM mail_log WHERE at>now()-interval '1 hour')
+     SELECT GREATEST((SELECT at FROM recent WHERE user_id=$1 ORDER BY at DESC OFFSET $2 LIMIT 1),
+      (SELECT at FROM recent ORDER BY at DESC OFFSET $3 LIMIT 1))+interval '1 hour' AS until`,
+    [to.id, MAILS_PER_ACCOUNT - 1, MAILS_PER_HOUR - 1],
   );
-  await queue(client, to, 'notice', mails.notice(to.name), 24 * 60, blocking.rows[0]?.until);
+  await queue(client, to, 'notice', mails.notice(to.name), 24 * 60, blocking.rows[0].until);
 }
 
 /** Kills links already mailed or waiting, after a password or address change. */

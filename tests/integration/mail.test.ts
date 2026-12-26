@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import { hashToken } from '../../server/auth.ts';
 import { fakeSmtp } from './fake-smtp.ts';
@@ -197,6 +198,23 @@ describe('email and password reset', { skip }, () => {
     assert.doesNotMatch(smtp.received[0].text, /#reset/);
   });
 
+  test('a reset also kills a confirmation link that is still open', async () => {
+    const { client, name } = await player({ confirmed: false });
+    assert.equal((await client.call('account/email/check', {})).status, 200);
+    const check = linkIn((await outbox())[0].body, 'verify');
+    const token = randomBytes(32).toString('hex');
+    await stack.db.query(
+      "INSERT INTO password_resets SELECT $1,id,now()+interval '1 hour',NULL FROM users WHERE name=$2",
+      [hashToken(token), name],
+    );
+    assert.equal((await reset(token, 'second-password')).status, 200);
+    assert.deepEqual(await outbox(), []);
+    assert.equal(
+      (await new Client(stack.origin).call('verify-email', { token: check })).status,
+      400,
+    );
+  });
+
   test('two requests cannot both use one link', async () => {
     const { name } = await player();
     const token = await resetToken(name);
@@ -239,12 +257,19 @@ describe('email and password reset', { skip }, () => {
 
   test('everyone together gets at most a hundred mails an hour', async () => {
     const { name } = await player();
+    const token = await resetToken(name);
+    await stack.db.query('DELETE FROM mail_outbox');
     await stack.db.query(
       'INSERT INTO mail_log(user_id) SELECT id FROM users CROSS JOIN generate_series(1,100) LIMIT 100',
     );
     assert.equal((await forgot(name)).status, 200);
     await new Promise((done) => setTimeout(done, 500));
     assert.deepEqual(await outbox(), []);
+    // The notice about a changed password is not dropped, but waits as well.
+    assert.equal((await reset(token, 'new-password')).status, 200);
+    const [notice] = await outbox();
+    assert.equal(notice.kind, 'notice');
+    assert.ok(notice.next_attempt_at.getTime() > Date.now() + 50 * 60000);
   });
 
   test('changing the address needs the password and a fresh confirmation', async () => {
@@ -332,9 +357,19 @@ describe('email and password reset', { skip }, () => {
       await stack.worker(smtp.refusedEnv);
     }
     assert.equal(smtp.state.signIns, 5);
-    await stack.db.query("UPDATE mail_status SET auth_failed_at=now()-interval '61 minutes'");
-    await stack.worker(smtp.env);
-    assert.equal(smtp.received.length, 1);
+
+    // A corrected worker started within the hour picks up by itself once it is over.
+    await stack.db.query('UPDATE mail_outbox SET next_attempt_at=now()');
+    const worker = stack.startWorker(smtp.env);
+    try {
+      await until(() => worker.output().includes('Mail waits for an hour'), 'the pause');
+      assert.equal(smtp.received.length, 0);
+      await stack.db.query("UPDATE mail_status SET auth_failed_at=now()-interval '61 minutes'");
+      await until(() => smtp.received.length === 1, 'mail to resume');
+      assert.equal((await status()).stopped, false);
+    } finally {
+      await worker.stop();
+    }
   });
 
   test('temporary errors are retried, permanent ones are not', async () => {
