@@ -1,0 +1,115 @@
+import Decimal from 'decimal.js';
+import { z } from 'zod';
+import type { CompetitionSettings } from '../shared/competition.ts';
+
+// Compose passes unset variables through as empty strings.
+const optional = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((value) => (value === '' ? undefined : value), schema);
+const text = (fallback: string) => optional(z.string().default(fallback));
+const list = optional(
+  z
+    .string()
+    .default('')
+    .transform((value) =>
+      value
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+);
+const instant = (fallback: string) =>
+  optional(z.string().datetime({ offset: true }).default(fallback));
+const dollars = (fallback: string) =>
+  optional(
+    z
+      .string()
+      .regex(/^\d{1,12}(\.\d{1,2})?$/, 'Use a dollar amount such as 100')
+      .default(fallback)
+      .transform((value) => new Decimal(value).toString()),
+  );
+const isTimezone = (value: string) => {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** The competition the bundled rules file describes. */
+export const DEFAULTS = {
+  start: '2026-09-29T17:00:00Z',
+  end: '2026-12-29T18:00:00Z',
+  timezone: 'America/Chicago',
+  stake: '100',
+  rebuyBelow: '20',
+  rulesFile: 'docs/RULES.md',
+};
+
+const schema = z.object({
+  APP_ENV: text('production'),
+  DATABASE_URL: optional(z.string().optional()),
+  PORT: optional(z.coerce.number().int().min(0).max(65535).default(8100)),
+  APP_ORIGIN: text('http://localhost:8100'),
+  APP_ALLOWED_ORIGINS: list,
+  RATE_LIMIT_SECRET: text(''),
+  REGISTRATION_PASSWORD: optional(z.string().optional()),
+  ALPACA_CONFIGURED: text('false'),
+  ALPACA_STOCK_FEED: text('iex'),
+  ALPACA_OPTION_FEED: text('indicative'),
+  ALPACA_CREDENTIALS_FILE: text('/run/bigtrout/alpaca.json'),
+  BACKUP_STATUS_FILE: text('/run/bigtrout-backup/status.json'),
+  COMPETITION_START: instant(DEFAULTS.start),
+  COMPETITION_END: instant(DEFAULTS.end),
+  TIMEZONE: optional(z.string().default(DEFAULTS.timezone).refine(isTimezone, 'Unknown time zone')),
+  STAKE: dollars(DEFAULTS.stake),
+  REBUY_BELOW: dollars(DEFAULTS.rebuyBelow),
+  RULES_FILE: text(DEFAULTS.rulesFile),
+  ACCEPTED_RULES_VERSIONS: list,
+});
+
+export function loadConfig(source: NodeJS.ProcessEnv) {
+  const env = schema.parse(source);
+  const sandbox = env.APP_ENV === 'sandbox';
+  if (sandbox && new URL(env.DATABASE_URL || '').pathname !== '/bigtrout_dev')
+    throw new Error('Sandbox must use its isolated bigtrout_dev database');
+  if (Date.parse(env.COMPETITION_START) >= Date.parse(env.COMPETITION_END))
+    throw new Error('COMPETITION_START must be before COMPETITION_END');
+  if (!new Decimal(env.REBUY_BELOW).lt(env.STAKE))
+    throw new Error('REBUY_BELOW must be less than STAKE');
+
+  const competition: CompetitionSettings = {
+    start: env.COMPETITION_START,
+    end: env.COMPETITION_END,
+    timezone: env.TIMEZONE,
+  };
+  return {
+    sandbox,
+    cookieName: sandbox ? 'trout_sandbox_session' : 'trout_session',
+    browserCookieName: sandbox ? 'trout_sandbox_browser' : 'trout_browser',
+    cookiePath: sandbox ? '/dev' : '/',
+    databaseUrl: env.DATABASE_URL,
+    port: env.PORT,
+    origin: env.APP_ORIGIN,
+    allowedOrigins: env.APP_ALLOWED_ORIGINS,
+    rateLimitSecret: env.RATE_LIMIT_SECRET,
+    registrationPassword: env.REGISTRATION_PASSWORD,
+    alpaca: {
+      configured: env.ALPACA_CONFIGURED === 'true',
+      stockFeed: env.ALPACA_STOCK_FEED,
+      optionFeed: env.ALPACA_OPTION_FEED,
+      credentialsFile: env.ALPACA_CREDENTIALS_FILE,
+    },
+    backupStatusFile: env.BACKUP_STATUS_FILE,
+    competition,
+    // The sandbox is always open for trading; the rules still describe the real competition.
+    schedule: sandbox
+      ? { timezone: env.TIMEZONE, start: '2000-01-01T00:00:00Z', end: '2100-01-01T00:00:00Z' }
+      : { timezone: env.TIMEZONE, start: competition.start, end: competition.end },
+    terms: { stake: env.STAKE, rebuyBelow: env.REBUY_BELOW },
+    rulesFile: env.RULES_FILE,
+    acceptedRulesVersions: env.ACCEPTED_RULES_VERSIONS,
+  };
+}
+export type Config = ReturnType<typeof loadConfig>;
+export const config = loadConfig(process.env);
