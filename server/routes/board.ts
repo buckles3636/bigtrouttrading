@@ -1,6 +1,5 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { backupStatus } from '../backup-status.ts';
 import { boardCache, historyRanges, playerHistory } from '../board.ts';
 import { conditionalJSON } from '../cache.ts';
 import { config } from '../config.ts';
@@ -57,10 +56,12 @@ export function boardRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/public-profiles/:id', async (req, reply) => {
-    const { books, all } = await boardCache.get();
+    const { books, all, corrections, replaced } = await boardCache.get();
     const removedTrades = (id: string) =>
       all
-        .filter((e) => e.userId === id && e.voidedAt && e.data.type === 'trade')
+        .filter(
+          (e) => e.userId === id && e.voidedAt && e.data.type === 'trade' && !replaced.has(e.id),
+        )
         .map((e) => ({
           id: e.id,
           data: e.data,
@@ -74,16 +75,17 @@ export function boardRoutes(app: FastifyInstance) {
       req.query,
       (id) => books.get(id),
       removedTrades,
+      (id) => corrections.get(id),
     );
-    if (!profile) throw new HttpError(404, 'Participant not found');
+    if (!profile || !books.has(profile.person.id))
+      throw new HttpError(404, 'Participant not found');
     return conditionalJSON(req, reply, profile);
   });
 
   app.get('/api/public-profiles/:id/history', async (req, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const { range } = z.object({ range: z.enum(ranges).default('all') }).parse(req.query);
-    const person = await db.query('SELECT id FROM users WHERE id=$1', [id]);
-    if (!person.rowCount) throw new HttpError(404, 'Participant not found');
+    if (!(await boardCache.get()).books.has(id)) throw new HttpError(404, 'Participant not found');
     return conditionalJSON(req, reply, {
       range,
       ...(await playerHistory(id, range)),
@@ -92,13 +94,23 @@ export function boardRoutes(app: FastifyInstance) {
   });
 
   // Logged-out visitors see everything participants see about portfolios and the tape; only personal
-  // fields (me, rules acceptance, admin backup status) and trading require sign-in.
+  // fields (me, rules acceptance) and trading require sign-in.
   app.get('/api/pond', async (req, reply) => {
     const me = await currentUser(req);
-    const { all, portfolios, books, serverTime } = await boardCache.get();
+    const { all, portfolios, books, corrections, replaced, serverTime } = await boardCache.get();
     // The latest entries for everyone, plus all of your own.
     const tape = all
-      .filter((e, i) => i >= all.length - TAPE_LENGTH || e.userId === me?.id)
+      .filter((e) => !replaced.has(e.id))
+      .filter((e, i, shown) => i >= shown.length - TAPE_LENGTH || e.userId === me?.id)
+      .map((e) => ({
+        id: e.id,
+        userId: e.userId,
+        publishedAt: e.publishedAt,
+        voidedAt: e.voidedAt,
+        voidReason: e.voidReason,
+        data: e.data,
+        correction: corrections.get(e.id),
+      }))
       .reverse();
     const tapeValues = Object.fromEntries(
       tape
@@ -107,11 +119,8 @@ export function boardRoutes(app: FastifyInstance) {
     );
     return conditionalJSON(req, reply, {
       me,
-      ...(me?.role === 'admin' && !config.sandbox && config.backupStatusFile
-        ? { backup: backupStatus() }
-        : {}),
       sandbox: config.sandbox,
-      needsRulesAcceptance: me ? !hasConsent(me.rules_version) : false,
+      needsRulesAcceptance: !!me?.player && !hasConsent(me.rules_version),
       alpacaConfigured: me ? config.alpaca.configured : false,
       timezone: config.schedule.timezone,
       schedule: config.schedule,

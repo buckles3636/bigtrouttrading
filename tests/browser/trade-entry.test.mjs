@@ -91,7 +91,7 @@ const event = {
 const pond = {
   needsRulesAcceptance: false,
   alpacaConfigured: true,
-  me: { id, name: 'Marlow Finch', role: 'participant' },
+  me: { id, name: 'Marlow Finch', role: 'participant', player: true },
   portfolios: [me],
   tape: [event],
   tapeValues: {},

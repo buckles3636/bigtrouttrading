@@ -9,6 +9,8 @@ export type Me = {
   role: string;
   email: string | null;
   email_verified: boolean;
+  /** False for an administrator who does not take part. */
+  player: boolean;
 };
 
 export type Portfolio = {
@@ -35,7 +37,6 @@ export type Portfolio = {
 };
 
 export type Pond = {
-  backup?: { healthy: boolean; lastBackup: string | null; lastRestore: string | null };
   needsRulesAcceptance: boolean;
   alpacaConfigured: boolean;
   me: Me;

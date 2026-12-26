@@ -215,6 +215,47 @@ test('price groups exclude closed and voided trades without netting different us
   assert.equal(groups.length, 1);
   assert.deepEqual([...groups[0].ids], ['open', 'open2']);
 });
+test('a settled contract is not priced again', () => {
+  const buy = (id: string): Event => ({
+    id: crypto.randomUUID(),
+    userId: 'a',
+    publishedAt: new Date().toISOString(),
+    data: {
+      type: 'trade',
+      instrument: {
+        id: `kalshi:${id}:yes`,
+        label: id,
+        kind: 'prediction',
+        multiplier: '1',
+        currency: 'USD',
+        provider: 'kalshi',
+        providerId: id,
+        outcome: 'yes',
+      },
+      quantity: '1',
+      price: '0.5',
+      fee: '0',
+      platform: 'test',
+      executedAt: new Date().toISOString(),
+      note: '',
+    },
+  });
+  const quote = (source: string) => ({
+    price: '1',
+    asOf: '2026-10-01T00:00:00Z',
+    quality: 'market' as const,
+    source,
+  });
+  const priced = openPriceGroups(
+    [buy('SETTLED'), buy('OPEN'), buy('NEW')],
+    { stake: '100', rebuyBelow: '20' },
+    { 'kalshi:SETTLED:yes': quote('Kalshi settlement'), 'kalshi:OPEN:yes': quote('Kalshi') },
+  );
+  assert.deepEqual(
+    priced.map((g) => g.instrument.providerId),
+    ['OPEN', 'NEW'],
+  );
+});
 test('pricing concurrency is bounded and identical source quotes are deduplicated', async () => {
   let active = 0,
     peak = 0,

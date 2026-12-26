@@ -127,24 +127,33 @@ export type Event = {
   voidedAt?: string | null;
   voidReason?: string | null;
   data: Entry;
+  /** Set on entries the admin added or corrected. */
+  byAdmin?: boolean;
+  createdReason?: string | null;
+  recordedAt?: Date | null;
+  /** The entry this one corrects. */
+  replaces?: string | null;
+  voidedByAdmin?: boolean;
 };
+/** Accounts without a starting stake, such as the admin's, do not take part. */
+export const isPlayer = (events: Event[] | undefined) =>
+  !!events?.some((e) => e.data.type === 'initial' && !e.voidedAt);
 // US equity/option prices don't move outside the regular session (Mon–Fri 9:30–16:00 New York), so the last
 // quote from the latest session stays valid overnight and on weekends. Holidays are conservatively treated as stale.
+const newYork = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  weekday: 'short',
+  hourCycle: 'h23',
+});
 function nyClock(t: number) {
   const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-US', {
-      timeZone: 'America/New_York',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      weekday: 'short',
-      hourCycle: 'h23',
-    })
-      .formatToParts(new Date(t))
-      .map((x) => [x.type, x.value]),
+    newYork.formatToParts(new Date(t)).map((x) => [x.type, x.value]),
   );
   return {
     y: +parts.year,

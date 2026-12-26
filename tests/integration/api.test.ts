@@ -278,7 +278,5 @@ describe('API', { skip }, () => {
       evidence: 'Integration test evidence',
     };
     assert.equal((await admin.call('marks', mark)).status, 200);
-    // No status file configured, so no backup notice.
-    assert.equal((await admin.call('pond')).data.backup, undefined);
   });
 });

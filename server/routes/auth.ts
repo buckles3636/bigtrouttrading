@@ -8,7 +8,7 @@ import { HttpError } from '../http-error.ts';
 import { cancelLinks, queueEmailCheck, queuePasswordNotice } from '../mail.ts';
 import { normalizeName } from '../names.ts';
 import { rulesVersion } from '../rules.ts';
-import { emailSchema, MIN_PASSWORD_LENGTH, passwordSchema, passwordWork } from '../security.ts';
+import { emailSchema, minPasswordLength, passwordSchema, passwordWork } from '../security.ts';
 import { createSession, endSession, requireUser, setSessionCookie } from '../session.ts';
 
 const acceptedRules = { acceptedRules: z.literal(true), rulesVersion: z.literal(rulesVersion) };
@@ -38,12 +38,13 @@ function parseName(input: string) {
 }
 
 async function openReset(tokenHash: string) {
-  const { rows } = await db.query<{ id: string; name: string }>(
-    'SELECT u.id,u.name FROM password_resets r JOIN users u ON u.id=r.user_id WHERE r.token_hash=$1 AND r.used_at IS NULL AND r.expires_at>now()',
+  const { rows } = await db.query<{ id: string; name: string; role: string }>(
+    'SELECT u.id,u.name,u.role FROM password_resets r JOIN users u ON u.id=r.user_id WHERE r.token_hash=$1 AND r.used_at IS NULL AND r.expires_at>now()',
     [tokenHash],
   );
   if (!rows.length) throw new HttpError(400, BAD_RESET);
-  return { ...rows[0], minLength: MIN_PASSWORD_LENGTH };
+  const [{ id, name, role }] = rows;
+  return { id, name, minLength: minPasswordLength(role) };
 }
 
 export async function authRoutes(app: FastifyInstance) {
@@ -74,7 +75,7 @@ export async function authRoutes(app: FastifyInstance) {
         ? `Simulated $${stake} sandbox starting balance`
         : `Participant confirmed $${stake} of personal competition capital at registration`,
     };
-    let session: string | null;
+    let session: Awaited<ReturnType<typeof createSession>>;
     try {
       session = await transaction(async (client) => {
         await client.query(
@@ -116,8 +117,9 @@ export async function authRoutes(app: FastifyInstance) {
     } catch {
       throw new HttpError(401, BAD_LOGIN);
     }
-    const account = (await db.query('SELECT id,password_hash FROM users WHERE name_key=$1', [key]))
-      .rows[0];
+    const account = (
+      await db.query('SELECT id,role,password_hash FROM users WHERE name_key=$1', [key])
+    ).rows[0];
     const valid = await passwordWork(() =>
       verifyPassword(body.password, account?.password_hash || dummyHash),
     );
@@ -125,7 +127,7 @@ export async function authRoutes(app: FastifyInstance) {
 
     const superseded = () => new HttpError(401, BAD_LOGIN);
     // A password from before the current policy only earns a short-lived upgrade token.
-    if (!passwordSchema.safeParse(body.password).success) {
+    if (body.password.length < minPasswordLength(account.role)) {
       const token = randomBytes(32).toString('hex');
       const created = await db.query(
         "INSERT INTO password_resets SELECT $1,id,now()+interval '15 minutes',NULL FROM users WHERE id=$2 AND password_hash=$3 FOR SHARE",
@@ -150,7 +152,9 @@ export async function authRoutes(app: FastifyInstance) {
   app.post('/api/reset-password', async (req) => {
     const body = passwordReset.parse(req.body);
     const tokenHash = hashToken(body.token);
-    const { id: userId } = await openReset(tokenHash);
+    const { id: userId, minLength } = await openReset(tokenHash);
+    if (body.password.length < minLength)
+      throw new HttpError(400, `Use at least ${minLength} characters`);
 
     const passwordHash = await passwordWork(() => hashPassword(body.password));
     return transaction(async (client) => {

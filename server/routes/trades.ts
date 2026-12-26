@@ -1,83 +1,29 @@
 import { randomUUID } from 'node:crypto';
-import Decimal from 'decimal.js';
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
 import { boardCache } from '../board.ts';
-import { futuresProduct } from '../coinbase-futures.ts';
 import { config } from '../config.ts';
-import { quotes, transaction } from '../db.ts';
+import { events, quotes, transaction } from '../db.ts';
+import { checkInstrument, checkTrade, insertSnapshot, lockLedger, sameJson } from '../entries.ts';
 import { HttpError } from '../http-error.ts';
-import { calculate, eventSchema, instrumentKey, type Entry, type Event } from '../ledger.ts';
+import { calculate, eventSchema, isPlayer, type Entry } from '../ledger.ts';
 import { checkLeverageLimit } from '../leverage-rule.ts';
 import { automaticRebuy } from '../rebuy.ts';
 import { requireUser } from '../session.ts';
 
-type Trade = Extract<Entry, { type: 'trade' }>;
-
 const newEntry = z.object({ requestId: z.string().uuid(), data: eventSchema });
 const correction = z.object({ id: z.string().uuid(), reason: z.string().trim().min(3).max(300) });
 
-const EVENT_COLUMNS =
-  'SELECT id,user_id AS "userId",published_at AS "publishedAt",voided_at AS "voidedAt",data FROM events';
-
-/** Checks that need no database: competition window, price bounds and futures contract details. */
-async function checkTrade(trade: Trade) {
-  const { start, end } = config.schedule;
-  const executed = Date.parse(trade.executedAt);
-  if (executed < Date.parse(start) || executed >= Date.parse(end))
-    throw new HttpError(400, 'Execution time must fall within the competition period');
-  if (trade.instrument.kind === 'prediction' && Number(trade.price) > 1)
-    throw new HttpError(
-      400,
-      'Prediction contracts cost at most $1. Enter the price in dollars, e.g. 0.54 for 54¢.',
-    );
-  if (executed > Date.now() + 60000)
-    throw new HttpError(400, 'Execution time cannot be in the future');
-  if (trade.instrument.kind !== 'perp') return;
-  try {
-    const product = await futuresProduct(trade.instrument.providerId);
-    if (!new Decimal(product.multiplier).eq(trade.instrument.multiplier))
-      throw new Error('Contract size does not match Coinbase');
-    if (!new Decimal(trade.quantity).isInteger())
-      throw new Error('Use whole Coinbase futures contracts');
-  } catch (error) {
-    throw new HttpError(400, (error as Error).message);
-  }
-}
-
-/** True when a retried request carries the same entry, comparing as PostgreSQL stored it. */
-async function sameEntry(client: pg.PoolClient, stored: unknown, data: Entry) {
-  if (JSON.stringify(stored) === JSON.stringify(JSON.parse(JSON.stringify(data)))) return true;
-  const result = await client.query('SELECT $1::jsonb=$2::jsonb AS same', [stored, data]);
-  return result.rows[0].same as boolean;
-}
-
-/** Serialises ledger writes with each other and with the worker's rebuys. */
-const lockLedger = (client: pg.PoolClient) =>
-  client.query('SELECT pg_advisory_xact_lock(20260929)');
-
-async function insertSnapshot(
-  client: pg.PoolClient,
-  userId: string,
-  portfolio: ReturnType<typeof calculate>,
-) {
-  await client.query(
-    'INSERT INTO snapshots(user_id,at,equity,profit,stale) VALUES($1,clock_timestamp(),$2,$3,$4)',
-    [userId, portfolio.equity, portfolio.profit, portfolio.holdings.some((h) => h.stale)],
-  );
-}
-
 async function publishEntry(client: pg.PoolClient, userId: string, requestId: string, data: Entry) {
-  await lockLedger(client);
-  await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [userId]);
+  await lockLedger(client, userId);
 
   const existing = await client.query(
     'SELECT id,data FROM events WHERE user_id=$1 AND request_id=$2',
     [userId, requestId],
   );
   if (existing.rowCount) {
-    if (!(await sameEntry(client, existing.rows[0].data, data)))
+    if (!(await sameJson(client, existing.rows[0].data, data)))
       throw new HttpError(409, 'Request ID already used for a different entry');
     return existing.rows[0].id as string;
   }
@@ -87,18 +33,10 @@ async function publishEntry(client: pg.PoolClient, userId: string, requestId: st
       `Rebuys are recorded automatically when total competition value falls below $${config.terms.rebuyBelow}. Do not enter another deposit.`,
     );
 
-  const all = (await client.query(`${EVENT_COLUMNS} ORDER BY published_at,id`)).rows as Event[];
-  if (data.type === 'trade') {
-    const conflicts = all.some(
-      (e) =>
-        e.data.type === 'trade' &&
-        e.data.instrument.id === data.instrument.id &&
-        instrumentKey(e.data.instrument) !== instrumentKey(data.instrument),
-    );
-    if (conflicts) throw new HttpError(400, 'Instrument ID already has different contract details');
-  }
-
+  const all = await events(client);
+  checkInstrument(all, data);
   const own = all.filter((e) => e.userId === userId);
+  if (!isPlayer(own)) throw new HttpError(403, 'This account does not take part');
   const marks = await quotes(client);
   await automaticRebuy(client, userId, own, marks);
   try {
@@ -122,21 +60,21 @@ async function publishEntry(client: pg.PoolClient, userId: string, requestId: st
 }
 
 async function voidTrade(client: pg.PoolClient, userId: string, id: string, reason: string) {
-  await lockLedger(client);
+  await lockLedger(client, userId);
   const target = (
     await client.query('SELECT * FROM events WHERE id=$1 AND user_id=$2 FOR UPDATE', [id, userId])
   ).rows[0];
   if (!target || target.data.type !== 'trade')
     throw new HttpError(404, 'Trade not found in your account');
   if (target.voided_at) return;
+  if (target.created_by)
+    throw new HttpError(403, 'The administrator recorded this entry. Ask them to change it.');
 
   await client.query('UPDATE events SET voided_at=clock_timestamp(),void_reason=$2 WHERE id=$1', [
     id,
     reason,
   ]);
-  const own = (
-    await client.query(`${EVENT_COLUMNS} WHERE user_id=$1 ORDER BY published_at,id`, [userId])
-  ).rows as Event[];
+  const own = await events(client, userId);
   let portfolio;
   try {
     portfolio = await automaticRebuy(client, userId, own, await quotes(client));

@@ -1,6 +1,7 @@
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import { betLabel } from './bet-names.ts';
+import type { PublicCorrection } from './public-corrections.ts';
 import type { TradeValue, Settlement, Position } from './ledger.ts';
 
 // Explicit public projection: no notes, cash events or account metadata.
@@ -29,6 +30,28 @@ export function publicTrade(row: any) {
     margin: d.margin,
   };
 }
+/** The original keeps the same public fields as any other trade. */
+function publicCorrection(c: PublicCorrection | undefined) {
+  if (c?.original?.type !== 'trade') return c && { kind: c.kind, reason: c.reason, at: c.at };
+  const { instrument, quantity, price, fee, platform, executedAt } = c.original;
+  return {
+    kind: c.kind,
+    reason: c.reason,
+    at: c.at,
+    original: {
+      instrument: {
+        label: betLabel(instrument),
+        kind: instrument.kind,
+        outcome: instrument.outcome,
+      },
+      quantity,
+      price,
+      fee,
+      platform,
+      executedAt,
+    },
+  };
+}
 export async function publicProfile(
   db: Pool,
   params: unknown,
@@ -39,6 +62,7 @@ export async function publicProfile(
     | { values: Record<string, TradeValue>; settlements: Settlement[]; positions: Position[] }
     | undefined,
   removed?: (id: string) => any[],
+  correction?: (entryId: string) => PublicCorrection | undefined,
 ) {
   const { id } = z.object({ id: z.string().uuid() }).parse(params);
   const { before } = z.object({ before: z.string().uuid().optional() }).parse(query);
@@ -54,7 +78,7 @@ export async function publicProfile(
   }
   const result = await db.query(
     `SELECT id,data,published_at,voided_at FROM events
-  WHERE user_id=$1 AND data->>'type'='trade'
+  WHERE user_id=$1 AND data->>'type'='trade' AND NOT EXISTS(SELECT 1 FROM events r WHERE r.replaces=events.id)
   ${before ? 'AND (published_at,id)<(SELECT published_at,id FROM events WHERE id=$2 AND user_id=$1)' : ''}
   ORDER BY published_at DESC,id DESC LIMIT 51`,
     before ? [id, before] : [id],
@@ -80,12 +104,22 @@ export async function publicProfile(
   const extra = before
     ? {}
     : {
-        positions: (b?.positions ?? []).map(publicPosition),
-        removed: (removed?.(id) ?? []).map(publicTrade),
+        positions: (b?.positions ?? []).map((p) => ({
+          ...publicPosition(p),
+          corrections: p.tradeIds.flatMap((t) => publicCorrection(correction?.(t)) ?? []),
+        })),
+        removed: (removed?.(id) ?? []).map((r) => ({
+          ...publicTrade(r),
+          correction: publicCorrection(correction?.(r.id)),
+        })),
       };
   return {
     person: person.rows[0],
-    trades: rows.map((r) => ({ ...publicTrade(r), value: b?.values[r.id] ?? null })),
+    trades: rows.map((r) => ({
+      ...publicTrade(r),
+      value: b?.values[r.id] ?? null,
+      correction: publicCorrection(correction?.(r.id)),
+    })),
     settlements,
     nextCursor,
     ...extra,

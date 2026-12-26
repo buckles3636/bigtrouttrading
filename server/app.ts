@@ -19,7 +19,13 @@ import { installLimits, needsConsent } from './security.ts';
 import { currentUser } from './session.ts';
 
 /** Successful writes to these routes change what the board shows. */
-const BOARD_WRITES = ['/api/register', '/api/events', '/api/void-trade', '/api/marks'];
+const BOARD_WRITES = [
+  '/api/register',
+  '/api/events',
+  '/api/void-trade',
+  '/api/marks',
+  '/api/admin/entries',
+];
 const CONTENT_SECURITY_POLICY =
   "default-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
@@ -64,7 +70,7 @@ export async function buildApp() {
       return reply.code(403).send({ error: 'Request origin not allowed' });
     if (needsConsent(req)) {
       const user = await currentUser(req);
-      if (user && !hasConsent(user.rules_version))
+      if (user?.player && !hasConsent(user.rules_version))
         return reply
           .code(409)
           .send({ error: 'Read and accept the updated rules before continuing' });
@@ -93,7 +99,7 @@ export async function buildApp() {
   accountRoutes(app);
   boardRoutes(app);
   tradeRoutes(app);
-  adminRoutes(app);
+  await adminRoutes(app);
 
   const site = resolve(config.sandbox ? 'dist-dev' : 'dist');
   if (existsSync(site)) await app.register(staticFiles, { root: site });

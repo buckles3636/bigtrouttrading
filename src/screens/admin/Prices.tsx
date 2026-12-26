@@ -1,14 +1,10 @@
 import { useState, type FormEvent } from 'react';
-import { api } from '../client';
-import { when } from '../format';
-import type { Pond } from '../types';
+import { api } from '../../client';
+import { localNow } from '../../components/entry/shared';
+import type { Pond } from '../../types';
 
-/** The current moment in the form a datetime-local input expects. */
-const localNow = () =>
-  new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-
-/** Administrator tools: backup status and reviewed manual prices. */
-export function ReviewDesk({
+/** A price with evidence for an open instrument that no feed covers. */
+export function Prices({
   pond,
   onSaved,
   onError,
@@ -20,7 +16,8 @@ export function ReviewDesk({
   const [busy, setBusy] = useState(false);
   const instruments = new Map<string, any>();
   for (const portfolio of pond.portfolios)
-    for (const h of portfolio.holdings) instruments.set(h.instrument.id, h.instrument);
+    for (const h of portfolio.holdings)
+      instruments.set(h.instrument.id, { ...h.instrument, priced: !!h.quote });
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -44,17 +41,8 @@ export function ReviewDesk({
 
   return (
     <section className="panel">
-      {pond.backup && (
-        <p role="status" className={pond.backup.healthy ? 'notice' : 'notice error'}>
-          {pond.backup.healthy
-            ? 'Backup and restore checks are current.'
-            : 'Backup needs attention: the latest backup or restore check failed, is missing, or is overdue.'}{' '}
-          {pond.backup.lastBackup && `Last backup: ${when(pond.backup.lastBackup)}.`}
-        </p>
-      )}
       <div className="section-title">
         <h2>Review a valuation</h2>
-        <span className="pill">ADMINISTRATOR</span>
       </div>
       <p className="muted">
         Record an evidence-backed price for an open instrument. Everyone holding that exact
@@ -65,11 +53,15 @@ export function ReviewDesk({
           <label>
             Instrument
             <select name="instrumentId" required>
-              {[...instruments.values()].map((i) => (
-                <option key={i.id} value={i.id}>
-                  {i.label} · {i.kind}
-                </option>
-              ))}
+              {/* Those still waiting for a price come first. */}
+              {[...instruments.values()]
+                .sort((a, b) => Number(a.priced) - Number(b.priced))
+                .map((i) => (
+                  <option key={i.id} value={i.id}>
+                    {i.label} · {i.kind}
+                    {!i.priced && ' · no price yet'}
+                  </option>
+                ))}
             </select>
           </label>
           <div className="form-grid">

@@ -9,6 +9,7 @@ import { Trout } from './components/Trout';
 import { startYear } from './schedule';
 import { settings } from './settings';
 import { AccountDialog } from './screens/Account';
+import { Admin } from './screens/admin/Admin';
 import { Dashboard, type Tab } from './screens/Dashboard';
 import { PlayerDirectory } from './screens/PlayerDirectory';
 import { PlayerProfile } from './screens/PlayerProfile';
@@ -142,8 +143,6 @@ export function App() {
       onOpenTicker={openTicker}
       onDeleteTrade={deleteTrade}
       deleting={busy}
-      onMarkSaved={saved}
-      onError={setError}
     />
   );
 
@@ -181,6 +180,8 @@ export function App() {
           error={publicBoard.error}
         />
       );
+    if (route === '#admin' && pond?.me.role === 'admin')
+      return <Admin pond={pond} onSaved={saved} onError={setError} />;
     if (pond) return dashboard;
     return (
       <>
@@ -188,7 +189,10 @@ export function App() {
           rules={rules}
           loading={loading}
           onWatch={openTicker}
-          onSignedIn={() => refresh(true)}
+          onSignedIn={() => {
+            setSuccess('');
+            return refresh(true);
+          }}
           onError={setError}
           onReset={(token) => {
             setShortPassword(true);

@@ -74,7 +74,6 @@ const schema = z.object({
   ALPACA_SECRET: text(''),
   ALPACA_STOCK_FEED: optional(z.enum(['iex', 'sip']).default('iex')),
   ALPACA_OPTION_FEED: optional(z.enum(['indicative', 'opra']).default('indicative')),
-  BACKUP_STATUS_FILE: optional(z.string().optional()),
   MAIL_CONFIGURED: text('false'),
   SMTP_URL: optional(
     z
@@ -131,7 +130,6 @@ export function loadConfig(source: NodeJS.ProcessEnv) {
     // Only the worker holds the mail account; the web server is just told that there is one.
     mailConfigured: env.MAIL_CONFIGURED === 'true',
     mail: env.SMTP_URL && env.MAIL_FROM ? { url: env.SMTP_URL, from: env.MAIL_FROM } : null,
-    backupStatusFile: env.BACKUP_STATUS_FILE,
     competition,
     // The sandbox is always open for trading; the rules still describe the real competition.
     schedule: sandbox

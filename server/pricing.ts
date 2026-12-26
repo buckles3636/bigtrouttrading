@@ -2,7 +2,11 @@ import { calculate, type Event, type Instrument, type Quote } from './ledger.ts'
 import type { Terms } from '../shared/competition.ts';
 import { alpacaQuote } from './alpaca.ts';
 import { futuresQuote } from './coinbase-futures.ts';
-export function openPriceGroups(all: Event[], terms: Terms) {
+/**
+ * What still needs a price, each source asked once. With the last recorded quotes, contracts that have
+ * settled are left out: their price is final, and the exchange stops listing them.
+ */
+export function openPriceGroups(all: Event[], terms: Terms, recorded: Record<string, Quote> = {}) {
   const people = new Map<string, Event[]>();
   for (const e of all) {
     const list = people.get(e.userId) || [];
@@ -11,7 +15,7 @@ export function openPriceGroups(all: Event[], terms: Terms) {
   }
   const groups = new Map<string, { instrument: Instrument; ids: Set<string> }>();
   for (const list of people.values())
-    for (const { instrument: i } of calculate(list, terms).holdings) {
+    for (const { instrument: i } of calculate(list, terms, recorded).holdings) {
       if (i.provider === 'manual') continue;
       const key = JSON.stringify([
         i.provider,

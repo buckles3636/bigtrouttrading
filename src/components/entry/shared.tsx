@@ -124,17 +124,17 @@ export type Extra = { time: string; note: string };
 export function Details({
   extra,
   onChange,
+  open,
   children,
 }: {
   extra: Extra;
   onChange: (e: Extra) => void;
+  open?: boolean;
   children?: ReactNode;
 }) {
   return (
-    <details className="entry-details">
-      <summary>
-        Time and notes <span className="muted">(optional)</span>
-      </summary>
+    <details className="entry-details" open={open}>
+      <summary>Time and notes {!open && <span className="muted">(optional)</span>}</summary>
       {children}
       <label>
         Execution time

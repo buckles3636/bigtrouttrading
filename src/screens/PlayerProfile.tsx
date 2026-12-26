@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { CorrectionNote, type Correction } from '../components/CorrectionNote';
 import { ValueChart } from '../components/ValueChart';
 import { summarize, toPoints, type HistoryPoint } from '../chart-math';
 import { currency, dateTime, gainClass, preciseMoney, signedUsd, usd } from '../format';
@@ -25,6 +26,7 @@ type Trade = {
   leverage?: string;
   margin?: string;
   value?: TradeValue | null;
+  correction?: Correction | null;
 };
 type Position = {
   id: string;
@@ -45,6 +47,7 @@ type Position = {
   opens: number;
   closes: number;
   platforms: string[];
+  corrections?: Correction[];
 };
 type Profile = {
   person: { id: string; name: string };
@@ -155,6 +158,9 @@ function PositionCard({ p }: { p: Position }) {
           Expiry {p.instrument.expiry} · {p.instrument.optionType} · Strike {p.instrument.strike}
         </p>
       )}
+      {p.corrections?.map((c, i) => (
+        <CorrectionNote key={i} correction={c} />
+      ))}
     </article>
   );
 }
@@ -324,8 +330,8 @@ export function PlayerProfile({ id, api }: { id: string; api: (path: string) => 
         </div>
         <p className="muted">
           Every position, most recent activity first. Each entry combines its buys with its sale or
-          Kalshi settlement. Corrected trades are listed under Removed entries and don’t count
-          toward the portfolio.
+          Kalshi settlement. Removed trades are kept below for the record and don’t count toward the
+          portfolio.
         </p>
         {error && (
           <p className="notice error" role="alert">
@@ -372,8 +378,11 @@ export function PlayerProfile({ id, api }: { id: string; api: (path: string) => 
                     </p>
                     <small>
                       Executed {dateTime(t.executedAt)} · Published {dateTime(t.publishedAt)}
-                      {t.voidedAt && ` · Correction recorded ${dateTime(t.voidedAt)}`}
+                      {t.voidedAt &&
+                        !t.correction &&
+                        ` · Correction recorded ${dateTime(t.voidedAt)}`}
                     </small>
+                    <CorrectionNote correction={t.correction} />
                   </article>
                 ))}
               </details>
