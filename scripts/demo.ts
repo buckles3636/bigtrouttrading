@@ -629,6 +629,8 @@ async function main() {
     c = await db.connect();
   try {
     await c.query('BEGIN');
+    // Slow hosts need longer than the server's limit to insert the history.
+    await c.query('SET LOCAL statement_timeout=0');
     await c.query('SELECT pg_advisory_xact_lock(20260929)');
     if (!(await c.query("SELECT to_regclass('users') AS t")).rows[0].t)
       throw new Error('Run "npm run migrate" first.');

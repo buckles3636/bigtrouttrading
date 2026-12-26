@@ -47,6 +47,9 @@ if [ ! -f "$env_file" ]; then
   echo "Created $env_file with new secrets."
 fi
 
+# The containers run as their own user and must be able to read the rules.
+chmod a+r docs/RULES.md 2>/dev/null || true
+
 compose() { docker compose --env-file "$env_file" "$@"; }
 compose up -d --build --wait
 [ -z "$demo" ] || compose run --rm --no-deps setup node scripts/demo.ts --if-empty
