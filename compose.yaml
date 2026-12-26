@@ -11,7 +11,15 @@ x-hardening: &hardening
   tmpfs: ['/tmp:rw,noexec,nosuid,size=32m,uid=1000,gid=1000,mode=1700']
   logging: &logs
     driver: local
-    options: {max-size: '10m', max-file: '3'}
+    options: { max-size: '10m', max-file: '3' }
+x-competition: &competition
+  COMPETITION_START: ${COMPETITION_START:-}
+  COMPETITION_END: ${COMPETITION_END:-}
+  TIMEZONE: ${TIMEZONE:-}
+  STAKE: ${STAKE:-}
+  REBUY_BELOW: ${REBUY_BELOW:-}
+  RULES_FILE: ${RULES_FILE:-}
+  ACCEPTED_RULES_VERSIONS: ${ACCEPTED_RULES_VERSIONS:-}
 services:
   db:
     image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
@@ -37,6 +45,7 @@ services:
     image: bigtrout-runtime:hardened
     build: .
     environment:
+      <<: *competition
       DATABASE_URL: postgres://trout_api:${API_DB_PASSWORD:?Run scripts/provision-access.py}@db:5432/bigtrout
       REGISTRATION_PASSWORD: ${REGISTRATION_PASSWORD:?Set registration password}
       RATE_LIMIT_SECRET: ${RATE_LIMIT_SECRET:?Run scripts/provision-access.py}
@@ -48,9 +57,15 @@ services:
     volumes: ['./backup-status:/run/bigtrout-backup:ro']
     ports: ['127.0.0.1:8100:8100']
     depends_on:
-      db: {condition: service_healthy}
+      db: { condition: service_healthy }
     healthcheck:
-      test: [CMD, node, -e, "fetch('http://127.0.0.1:8100/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "fetch('http://127.0.0.1:8100/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
       interval: 30s
       start_period: 10s
       start_interval: 2s
@@ -61,13 +76,20 @@ services:
     image: bigtrout-runtime:hardened
     command: [node, server/worker.ts]
     environment:
+      <<: *competition
       DATABASE_URL: postgres://trout_worker:${WORKER_DB_PASSWORD:?Run scripts/provision-access.py}@db:5432/bigtrout
       ALPACA_CREDENTIALS_FILE: /run/bigtrout/alpaca.json
     volumes: ['./.secrets:/run/bigtrout:ro']
     depends_on:
-      api: {condition: service_healthy}
+      api: { condition: service_healthy }
     healthcheck:
-      test: [CMD, node, -e, "const fs=require('node:fs');process.exit(Date.now()-Number(fs.readFileSync('/tmp/worker-heartbeat','utf8'))<300000?0:1)"]
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "const fs=require('node:fs');process.exit(Date.now()-Number(fs.readFileSync('/tmp/worker-heartbeat','utf8'))<300000?0:1)",
+        ]
       interval: 60s
       timeout: 5s
       start_period: 60s

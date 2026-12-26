@@ -2,7 +2,8 @@ name: bigtrout-check
 services:
   db:
     image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
-    environment: {POSTGRES_DB: bigtrout, POSTGRES_USER: bigtrout, POSTGRES_PASSWORD: test-database-owner}
+    environment:
+      { POSTGRES_DB: bigtrout, POSTGRES_USER: bigtrout, POSTGRES_PASSWORD: test-database-owner }
     tmpfs: [/var/lib/postgresql/data]
     mem_limit: 512m
     healthcheck:
@@ -23,9 +24,10 @@ services:
       DATABASE_URL: postgres://trout_api:${API_DB_PASSWORD}@db:5432/bigtrout
       RATE_LIMIT_SECRET: ${RATE_LIMIT_SECRET}
       REGISTRATION_PASSWORD: aaaaaa
+      ACCEPTED_RULES_VERSIONS: deffd4c227c043e3a82ca58a31a225ebca49f5ec0e594461bce02fcb03a18c3c
       APP_ORIGIN: http://localhost:18101
     depends_on:
-      db: {condition: service_healthy}
+      db: { condition: service_healthy }
   worker:
     image: bigtrout-runtime:hardened
     read_only: true
