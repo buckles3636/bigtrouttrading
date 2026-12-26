@@ -19,6 +19,9 @@
 * {
   box-sizing: border-box;
 }
+[hidden] {
+  display: none !important;
+}
 body {
   margin: 0;
 }
@@ -110,6 +113,7 @@ i {
   border-radius: 50%;
 }
 .quiet {
+  white-space: nowrap;
   background: none;
   color: var(--muted);
   font-size: 12px;
@@ -606,6 +610,12 @@ footer {
   }
   .header-right .pill {
     display: none;
+  }
+  .header-right {
+    gap: 0;
+  }
+  .header-right .quiet {
+    padding: 8px 5px;
   }
   .welcome {
     grid-template-columns: 1fr;
@@ -1498,4 +1508,80 @@ footer {
   .ticker-screen-foot span {
     display: none;
   }
+}
+
+/* Account and mailed links */
+.link-page {
+  display: grid;
+  justify-content: center;
+  padding-top: 70px;
+}
+.link-page .auth {
+  width: min(460px, calc(100vw - 40px));
+}
+.link-page form,
+.link-page h2 + .muted + .primary {
+  margin-top: 24px;
+}
+.form-notice {
+  margin: 0 0 18px;
+  line-height: 1.6;
+}
+.form-hint {
+  margin: -8px 0 18px;
+}
+.reminder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+  margin: 0 0 16px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.reminder .quiet:not([aria-label]) {
+  color: var(--green);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.account-email {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #0a1711;
+}
+.account-email > div {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.account-email div span {
+  display: block;
+  font:
+    9px ui-monospace,
+    monospace;
+  letter-spacing: 1px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.tag {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.tag.good {
+  color: var(--green);
+  border-color: #608638;
+}
+.tag.warn {
+  color: #f1cf7a;
+  border-color: #7d6a35;
 }

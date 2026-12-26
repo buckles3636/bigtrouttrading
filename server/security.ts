@@ -4,9 +4,25 @@ import { z } from 'zod';
 import { hashToken } from './auth.ts';
 import { normalizeName } from './names.ts';
 
+export const MIN_PASSWORD_LENGTH = 6;
 // Length only: no character classes, blocklist, or joining-password exclusion.
-export const passwordSchema = z.string().min(6, 'Use at least 6 characters').max(128);
+export const passwordSchema = z
+  .string()
+  .min(MIN_PASSWORD_LENGTH, `Use at least ${MIN_PASSWORD_LENGTH} characters`)
+  .max(128);
+export const emailSchema = z.string().trim().max(254).pipe(z.email('Enter a valid email address'));
 export const consentRoutes = new Set(['/api/events', '/api/void-trade', '/api/marks']);
+/** Routes that check a secret or can send mail. */
+const PASSWORD_ROUTES = new Set([
+  '/api/login',
+  '/api/register',
+  '/api/reset-password',
+  '/api/reset-check',
+  '/api/forgot-password',
+  '/api/verify-email',
+  '/api/account/email',
+  '/api/account/email/check',
+]);
 export function needsConsent(req: { method: string; routeOptions: { url?: string } }) {
   return req.method === 'POST' && consentRoutes.has(req.routeOptions.url || '');
 }
@@ -89,11 +105,7 @@ export async function installLimits(
     const me = await options.user(req);
     const identity = me ? `account:${me.id}` : `browser:${browser}`;
     const path = req.routeOptions.url || 'unknown';
-    const max = ['/api/login', '/api/register', '/api/reset-password'].includes(path)
-      ? 10
-      : path === '/api/resolve-kalshi'
-        ? 20
-        : 120;
+    const max = PASSWORD_ROUTES.has(path) ? 10 : path === '/api/resolve-kalshi' ? 20 : 120;
     if (!limits.take(`${path}:${identity}`, max))
       return reply
         .code(429)
@@ -107,6 +119,16 @@ export async function installLimits(
   app.addHook('onRequestAbort', async (req) => release(req));
   app.addHook('onTimeout', async (req) => release(req));
   app.addHook('preValidation', async (req, reply) => {
+    if (req.routeOptions.url === '/api/forgot-password') {
+      const account = (req.body as { account?: unknown } | undefined)?.account;
+      if (typeof account !== 'string') return;
+      if (!limits.take(`forgot:${hashToken(account.trim().toLowerCase())}`, 20))
+        return reply
+          .code(429)
+          .header('Retry-After', '60')
+          .send({ error: 'Too many attempts. Please wait a minute.' });
+      return;
+    }
     if (req.routeOptions.url !== '/api/login') return;
     const body = req.body as { name?: unknown } | undefined;
     if (typeof body?.name !== 'string') return;

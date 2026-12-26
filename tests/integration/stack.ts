@@ -66,9 +66,11 @@ export async function startStack(settings: Record<string, string> = {}) {
   const api = spawn(process.execPath, ['server/index.ts'], {
     cwd: root,
     env: { ...env, DATABASE_URL: url('trout_api', passwords.API_DB_PASSWORD) },
-    stdio: ['ignore', 'ignore', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
-  let errors = '';
+  let errors = '',
+    logs = '';
+  api.stdout.on('data', (chunk) => (logs += chunk));
   api.stderr.on('data', (chunk) => (errors += chunk));
   for (let attempt = 0; ; attempt++) {
     try {
@@ -83,16 +85,33 @@ export async function startStack(settings: Record<string, string> = {}) {
     await new Promise((done) => setTimeout(done, 100));
   }
 
+  const workerEnv = { DATABASE_URL: url('trout_worker', passwords.WORKER_DB_PASSWORD) };
   return {
     origin,
     db,
     setup,
-    worker: () =>
-      node(
-        'server/worker.ts',
-        { DATABASE_URL: url('trout_worker', passwords.WORKER_DB_PASSWORD) },
-        ['--once'],
-      ),
+    logs: () => logs + errors,
+    worker: (extra: Record<string, string> = {}) =>
+      node('server/worker.ts', { ...workerEnv, ...extra }, ['--once']),
+    /** The worker as it runs in production, until stopped. */
+    startWorker(extra: Record<string, string> = {}) {
+      const child = spawn(process.execPath, ['server/worker.ts'], {
+        cwd: root,
+        env: { ...env, ...workerEnv, ...extra },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let output = '';
+      for (const stream of [child.stdout, child.stderr])
+        stream.on('data', (chunk) => (output += chunk));
+      return {
+        output: () => output,
+        async stop() {
+          if (child.exitCode !== null) return;
+          child.kill();
+          await new Promise((done) => child.once('exit', done));
+        },
+      };
+    },
     demo: () => node('scripts/demo.ts', { DATABASE_URL: url() }),
     admin: (...args: string[]) => node('scripts/admin.ts', { DATABASE_URL: url() }, args),
     async stop() {
@@ -100,6 +119,8 @@ export async function startStack(settings: Record<string, string> = {}) {
         api.kill();
         await new Promise((done) => api.once('exit', done));
       }
+      // The pool ends before its connections are closed, and dropping the database cuts those off.
+      db.on('error', () => {});
       await db.end();
       await admin.query(`DROP DATABASE ${database} WITH (FORCE)`);
       await admin.end();

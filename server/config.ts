@@ -36,6 +36,21 @@ const isTimezone = (value: string) => {
   }
 };
 
+// Messages must not repeat the value: an SMTP URL holds a password.
+const isSmtpUrl = (value: string) =>
+  URL.canParse(value) &&
+  ['smtp:', 'smtps:'].includes(new URL(value).protocol) &&
+  !!new URL(value).hostname;
+/** Splits `Big Trout <mail@example.com>` or a bare address. */
+function mailbox(value: string, context: z.RefinementCtx) {
+  const [, name, bracketed] = /^([^<>\r\n]*)<([^<>]+)>$/.exec(value.trim()) ?? [];
+  const address = z.email().safeParse(bracketed ?? value.trim());
+  if (address.success)
+    return { name: name?.trim().replace(/^"(.*)"$/, '$1') || 'Big Trout', address: address.data };
+  context.addIssue({ code: 'custom', message: 'Use Name <address> or an address' });
+  return z.NEVER;
+}
+
 /** The competition the bundled rules file describes. */
 export const DEFAULTS = {
   start: '2026-09-29T17:00:00Z',
@@ -60,6 +75,14 @@ const schema = z.object({
   ALPACA_STOCK_FEED: optional(z.enum(['iex', 'sip']).default('iex')),
   ALPACA_OPTION_FEED: optional(z.enum(['indicative', 'opra']).default('indicative')),
   BACKUP_STATUS_FILE: optional(z.string().optional()),
+  MAIL_CONFIGURED: text('false'),
+  SMTP_URL: optional(
+    z
+      .string()
+      .refine(isSmtpUrl, 'Use smtps://user:password@host:465, with special characters encoded')
+      .optional(),
+  ),
+  MAIL_FROM: optional(z.string().transform(mailbox).optional()),
   COMPETITION_START: instant(DEFAULTS.start),
   COMPETITION_END: instant(DEFAULTS.end),
   TIMEZONE: optional(z.string().default(DEFAULTS.timezone).refine(isTimezone, 'Unknown time zone')),
@@ -103,6 +126,11 @@ export function loadConfig(source: NodeJS.ProcessEnv) {
       stockFeed: env.ALPACA_STOCK_FEED,
       optionFeed: env.ALPACA_OPTION_FEED,
     },
+    /** Address of the site itself, ending in a slash. */
+    siteUrl: new URL(sandbox ? '/dev/' : '/', env.APP_ORIGIN).href,
+    // Only the worker holds the mail account; the web server is just told that there is one.
+    mailConfigured: env.MAIL_CONFIGURED === 'true',
+    mail: env.SMTP_URL && env.MAIL_FROM ? { url: env.SMTP_URL, from: env.MAIL_FROM } : null,
     backupStatusFile: env.BACKUP_STATUS_FILE,
     competition,
     // The sandbox is always open for trading; the rules still describe the real competition.

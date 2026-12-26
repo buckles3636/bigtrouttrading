@@ -7,9 +7,12 @@ import type { Holding } from './components/entry/shared';
 import { TradeEntry } from './components/entry/TradeEntry';
 import { Trout } from './components/Trout';
 import { startYear } from './schedule';
+import { settings } from './settings';
+import { AccountDialog } from './screens/Account';
 import { Dashboard, type Tab } from './screens/Dashboard';
 import { PlayerDirectory } from './screens/PlayerDirectory';
 import { PlayerProfile } from './screens/PlayerProfile';
+import { ResetPassword, VerifyEmail } from './screens/LinkPages';
 import { ConsentDialog, RulesDialog } from './screens/Rules';
 import { TickerBoard } from './screens/TickerBoard';
 import { Welcome } from './screens/Welcome';
@@ -23,7 +26,7 @@ const DELETE_PROMPT =
 
 export function App() {
   const { pond, publicPond, loading, refresh, signOut, ...pondState } = usePond();
-  const { route, tickerOpen, openTicker, closeTicker } = useRoute();
+  const { route, replaceRoute, tickerOpen, openTicker, closeTicker } = useRoute();
   const view = pond ?? publicPond;
   const publicBoard = usePublicBoard(tickerOpen || route === '#players', !!view);
   const [rules, setRules] = useState<Rules | null>(null);
@@ -32,7 +35,9 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<Tab>('pond');
   const [rulesOpen, setRulesOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [showEntry, setShowEntry] = useState(false);
+  const [shortPassword, setShortPassword] = useState(false);
   const [closing, setClosing] = useState<Holding | null>(null);
   const me = pond?.portfolios.find((p) => p.id === pond.me.id);
 
@@ -132,6 +137,7 @@ export function App() {
       tab={tab}
       onTab={setTab}
       onPublish={() => setShowEntry(true)}
+      onOpenAccount={() => setAccountOpen(true)}
       onClosePosition={setClosing}
       onOpenTicker={openTicker}
       onDeleteTrade={deleteTrade}
@@ -142,6 +148,29 @@ export function App() {
   );
 
   function content() {
+    if (route.startsWith('#reset/'))
+      return (
+        <ResetPassword
+          token={route.slice(7)}
+          reason={shortPassword ? 'Your password is too short for the current rules.' : undefined}
+          onDone={(message) => {
+            setSuccess(message);
+            setShortPassword(false);
+            replaceRoute('');
+            void refresh(true);
+          }}
+        />
+      );
+    if (route.startsWith('#verify/'))
+      return (
+        <VerifyEmail
+          token={route.slice(8)}
+          onDone={() => {
+            replaceRoute('');
+            void refresh(true);
+          }}
+        />
+      );
     if (route.startsWith('#player/'))
       return <PlayerProfile key={route} id={route.slice(8)} api={api} />;
     if (route === '#players')
@@ -161,7 +190,10 @@ export function App() {
           onWatch={openTicker}
           onSignedIn={() => refresh(true)}
           onError={setError}
-          onSuccess={setSuccess}
+          onReset={(token) => {
+            setShortPassword(true);
+            replaceRoute('#reset/' + token);
+          }}
         />
         {publicPond && dashboard}
       </>
@@ -191,6 +223,11 @@ export function App() {
           <button className="quiet" onClick={() => setRulesOpen(true)}>
             The rules ↗
           </button>
+          {pond && settings.mail && (
+            <button className="quiet" onClick={() => setAccountOpen(true)}>
+              Account
+            </button>
+          )}
           {pond && (
             <button
               className="quiet"
@@ -233,6 +270,13 @@ export function App() {
       </footer>
       {pond?.needsRulesAcceptance && rules && (
         <ConsentDialog rules={rules} busy={busy} onAccept={acceptRules} />
+      )}
+      {pond && accountOpen && (
+        <AccountDialog
+          me={pond.me}
+          onChanged={() => refresh(true)}
+          onClose={() => setAccountOpen(false)}
+        />
       )}
       {rulesOpen && <RulesDialog rules={rules} onClose={() => setRulesOpen(false)} />}
       {pond && showEntry && (

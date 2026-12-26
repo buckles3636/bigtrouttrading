@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { config } from '../server/config.ts';
 import { db } from '../server/db.ts';
 import { hashToken } from '../server/auth.ts';
 import { normalizeName } from '../server/names.ts';
@@ -18,6 +19,7 @@ if (action === 'promote') {
     hashToken(token),
     u.id,
   ]);
-  console.log(token);
+  console.log('Signed out everywhere. This link works once, for an hour:');
+  console.log(`${config.siteUrl}#reset/${token}`);
 }
 await db.end();

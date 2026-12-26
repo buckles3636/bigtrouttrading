@@ -7,10 +7,15 @@ import { config } from './config.ts';
 // Stops the worker too when the settings contradict the rules players agreed to.
 import './rules.ts';
 import { groupEvents } from './board.ts';
+import { createMailer } from './mailer.ts';
 import { openPriceGroups, marketQuote, parallelLimit, sameQuote } from './pricing.ts';
 async function tick() {
   await db.query('DELETE FROM sessions WHERE expires_at<now()');
   await db.query('DELETE FROM password_resets WHERE expires_at<now()');
+  await db.query('DELETE FROM email_checks WHERE expires_at<now()');
+  // Here and not in the mail loop, which does not run without a mail account.
+  await db.query('DELETE FROM mail_outbox WHERE expires_at<now()');
+  await db.query("DELETE FROM mail_log WHERE at<now()-interval '1 day'");
   if (Date.now() >= Date.parse(config.schedule.end)) return;
   const [all, previous] = await Promise.all([events(), quotes()]);
   await parallelLimit(openPriceGroups(all, config.terms), 4, async ({ instrument, ids }) => {
@@ -50,9 +55,19 @@ async function recordValuations(client: pg.PoolClient) {
 }
 const stop = new AbortController();
 for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => stop.abort());
+const mailer = config.mail && createMailer(db, config.mail);
+// Apart from pricing, which can be slow and rests once the competition is over.
+async function mailLoop() {
+  while (mailer && !stop.signal.aborted) {
+    await mailer.run().catch((e) => console.error('Mail cycle failed', e.code ?? e.name));
+    await delay(5000, undefined, { signal: stop.signal }).catch(() => {});
+  }
+}
 if (process.argv.includes('--once')) {
   await tick();
-} else
+  await mailer?.run();
+} else {
+  const mailing = mailLoop();
   while (!stop.signal.aborted) {
     const started = Date.now();
     await tick()
@@ -64,4 +79,6 @@ if (process.argv.includes('--once')) {
       { signal: stop.signal },
     ).catch(() => {});
   }
+  await mailing;
+}
 await db.end();
