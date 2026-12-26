@@ -93,6 +93,7 @@ export async function startStack(settings: Record<string, string> = {}) {
         { DATABASE_URL: url('trout_worker', passwords.WORKER_DB_PASSWORD) },
         ['--once'],
       ),
+    demo: () => node('scripts/demo.ts', { DATABASE_URL: url() }),
     admin: (...args: string[]) => node('scripts/admin.ts', { DATABASE_URL: url() }, args),
     async stop() {
       if (api.exitCode === null) {
@@ -150,6 +151,7 @@ export class Client {
       acceptedRules: true,
       rulesVersion: rules.version as string,
       confirmedFunding: true,
+      confirmedStake: (await this.call('config')).data.stake as string,
     };
   }
 

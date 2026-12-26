@@ -88,20 +88,18 @@ test('a rules file without placeholders is served and hashed byte for byte', (t)
   assert.ok(Buffer.from(sandbox.text).subarray(-bytes.length).equals(bytes));
   assert.equal(sandbox.version, sha256(Buffer.from(sandbox.text)));
 });
-test('bundled rules cannot be used with amounts or dates they do not state', () => {
-  for (const [env, name] of [
-    [{ STAKE: '500' }, 'STAKE'],
-    [{ REBUY_BELOW: '50' }, 'REBUY_BELOW'],
-    [{ COMPETITION_END: '2027-01-01T00:00:00Z' }, 'COMPETITION_END'],
-    [{ TIMEZONE: 'Europe/London' }, 'TIMEZONE'],
-  ] as const) {
-    assert.throws(() => buildRules(loadConfig(env)), new RegExp(name));
-    assert.throws(() => buildRules(loadConfig({ ...sandboxEnv, ...env })), new RegExp(name));
-    // A template that states the setting, or the operator's own file, is accepted.
-    checkBundledRules('{{stake}} {{rebuyBelow}} {{start}} {{end}}', loadConfig(env));
-    checkBundledRules('', loadConfig({ ...env, RULES_FILE: 'docs/RULES-original.md' }));
-  }
-  buildRules(loadConfig({ COMPETITION_END: '2026-12-29T12:00:00-06:00', STAKE: '100.00' }));
+test('the bundled rules state every setting, and a bundled file that does not is refused', () => {
+  const env = { STAKE: '500', REBUY_BELOW: '50', COMPETITION_END: '2030-01-01T12:00:00Z' };
+  const { text } = buildRules(loadConfig(env));
+  assert.match(text, /\$500 /);
+  assert.match(text, /\$50 Rebuy Rule/);
+  assert.match(text, /End: January 1, 2030/);
+  assert.throws(
+    () => checkBundledRules('', loadConfig(env)),
+    /STAKE, REBUY_BELOW, COMPETITION_END/,
+  );
+  // The operator's own file may word things however it likes.
+  checkBundledRules('', loadConfig({ ...env, RULES_FILE: 'elsewhere/RULES.md' }));
 });
 test('rules placeholders are filled from the settings and typos are rejected', () => {
   const config = loadConfig({ STAKE: '250', TIMEZONE: 'America/Chicago' });

@@ -1,11 +1,11 @@
-// Drives the built site with a mocked API (no database): node tests/trade-entry-browser.mjs [screenshot-dir]
+// Drives the built site with a mocked API (no database). Optional argument: a screenshot folder.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
 import { extname } from 'node:path';
 import { chromium } from '@playwright/test';
-import { eventSchema } from '../server/ledger.ts';
-const root = new URL('../dist', import.meta.url).pathname,
+import { eventSchema } from '../../server/ledger.ts';
+const root = new URL('../../dist', import.meta.url).pathname,
   types = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html' };
 const csp =
   "default-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
@@ -53,7 +53,7 @@ const holding = {
 };
 const me = {
   id,
-  name: 'Marlow',
+  name: 'Marlow Finch',
   cash: '50',
   capital: '100',
   withdrawn: '0',
@@ -91,7 +91,7 @@ const event = {
 const pond = {
   needsRulesAcceptance: false,
   alpacaConfigured: true,
-  me: { id, name: 'Marlow', role: 'participant' },
+  me: { id, name: 'Marlow Finch', role: 'participant' },
   portfolios: [me],
   tape: [event],
   tapeValues: {},
