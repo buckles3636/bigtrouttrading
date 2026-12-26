@@ -8,7 +8,7 @@ import { HttpError } from '../http-error.ts';
 import { cancelLinks, queueEmailCheck, queueResetLink, type Recipient } from '../mail.ts';
 import { normalizeName } from '../names.ts';
 import { emailSchema, passwordWork } from '../security.ts';
-import { requireUser } from '../session.ts';
+import { recheckSession, requireUser } from '../session.ts';
 
 const forgotten = z.object({ account: z.string().trim().min(1).max(254) });
 const emailChange = z.object({
@@ -105,6 +105,7 @@ export function accountRoutes(app: FastifyInstance) {
         'SELECT id,name,email FROM users WHERE id=$1 AND email IS NOT NULL AND email_verified_at IS NULL FOR NO KEY UPDATE',
         [user.id],
       );
+      await recheckSession(client, req);
       if (!found.rowCount) throw new HttpError(400, 'There is no email address to confirm');
       if (!(await queueEmailCheck(client, found.rows[0]))) throw new HttpError(429, LIMIT_REACHED);
       return { sent: true };

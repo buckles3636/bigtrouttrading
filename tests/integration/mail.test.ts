@@ -215,6 +215,26 @@ describe('email and password reset', { skip }, () => {
     );
   });
 
+  test('a confirmation mail that waited for a reset is not sent', async () => {
+    const { client, id } = await player({ confirmed: false });
+    const resetting = await stack.db.connect();
+    try {
+      await resetting.query('BEGIN');
+      await resetting.query('SELECT 1 FROM users WHERE id=$1 FOR UPDATE', [id]);
+      const asked = client.call('account/email/check', {});
+      await until(
+        async () => (await stack.db.query('SELECT 1 FROM pg_locks WHERE NOT granted')).rowCount,
+        'the request to wait',
+      );
+      await resetting.query('DELETE FROM sessions WHERE user_id=$1', [id]);
+      await resetting.query('COMMIT');
+      assert.equal((await asked).status, 401);
+      assert.deepEqual(await outbox(), []);
+    } finally {
+      resetting.release();
+    }
+  });
+
   test('two requests cannot both use one link', async () => {
     const { name } = await player();
     const token = await resetToken(name);
@@ -468,6 +488,13 @@ describe('without a mail account', { skip }, () => {
     assert.equal(answer.status, 503);
     assert.match(answer.data.error, /Ask your competition admin/);
     await client.register('Odessa Quill');
+    await stack.worker();
+    assert.equal((await stack.db.query('SELECT 1 FROM mail_outbox')).rowCount, 0);
+
+    // Left over from before mail was switched off.
+    await stack.db.query(
+      "INSERT INTO mail_outbox(id,user_id,kind,recipient,subject,body,expires_at) SELECT gen_random_uuid(),id,'reset','quill@inbox.test','Old','Old',now()-interval '1 minute' FROM users",
+    );
     await stack.worker();
     assert.equal((await stack.db.query('SELECT 1 FROM mail_outbox')).rowCount, 0);
   });

@@ -105,7 +105,6 @@ export function createMailer(db: pg.Pool, account: NonNullable<Config['mail']>) 
     /** Sends everything that is due. */
     async run() {
       if (!ready) await start();
-      await db.query('DELETE FROM mail_outbox WHERE expires_at<=now()');
       while (ready && !stopped) {
         const mail = await claim();
         if (!mail) return;

@@ -38,6 +38,18 @@ export async function requireUser(req: FastifyRequest) {
   return user;
 }
 
+/**
+ * Looks the session up again. For a transaction that waited for the user's row: a password reset
+ * holding it may have signed everybody out in the meantime.
+ */
+export async function recheckSession(client: pg.PoolClient, req: FastifyRequest) {
+  const { rowCount } = await client.query(
+    'SELECT 1 FROM sessions WHERE token_hash=$1 AND expires_at>now()',
+    [hashToken(req.cookies[config.cookieName]!)],
+  );
+  if (!rowCount) throw new HttpError(401, 'Sign in first');
+}
+
 export async function requireAdmin(req: FastifyRequest, refusal: string) {
   const user = await currentUser(req);
   if (user?.role !== 'admin') throw new HttpError(403, refusal);

@@ -119,6 +119,8 @@ export async function startStack(settings: Record<string, string> = {}) {
         api.kill();
         await new Promise((done) => api.once('exit', done));
       }
+      // The pool ends before its connections are closed, and dropping the database cuts those off.
+      db.on('error', () => {});
       await db.end();
       await admin.query(`DROP DATABASE ${database} WITH (FORCE)`);
       await admin.end();
