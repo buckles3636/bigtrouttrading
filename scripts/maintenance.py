@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run explicit owner-only migrations/admin commands without giving the API DDL rights."""
 
-import argparse, os, subprocess
+import argparse, json, os, subprocess
 from pathlib import Path
 
 p = argparse.ArgumentParser()
@@ -20,9 +20,15 @@ project = "bigtrout-dev" if a.sandbox else "bigtrout"
 from urllib.parse import quote
 
 password = private["DEV_DB_PASSWORD" if a.sandbox else "DB_PASSWORD"]
+# Ask Compose for the competition settings, so quoting, comments and shell overrides resolve
+# exactly as they do for the running services.
+compose = ["docker", "compose"]
+if a.sandbox:
+    compose += ["--env-file", ".dev.env", "-f", "compose.dev.yaml"]
+resolved = json.loads(subprocess.check_output([*compose, "config", "--format", "json"], cwd=root))
 competition = {
     k: v
-    for k, v in private.items()
+    for k, v in resolved["services"]["api"]["environment"].items()
     if k
     in (
         "COMPETITION_START",

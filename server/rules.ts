@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { config, type Config } from './config.ts';
+import { config, DEFAULTS, type Config } from './config.ts';
 
 const root = resolve(import.meta.dirname, '..');
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
@@ -35,8 +35,31 @@ export function renderRules(text: string, { competition, terms }: Config) {
   });
 }
 
+/**
+ * The bundled rules state the default amounts and dates in words. Refuse to enforce different ones
+ * under that text: players would agree to terms that do not apply.
+ */
+export function checkBundledRules(source: string, { competition, terms, rulesFile }: Config) {
+  if (resolve(root, rulesFile) !== resolve(root, DEFAULTS.rulesFile)) return;
+  const has = (...names: string[]) => names.some((name) => source.includes(`{{${name}}}`));
+  const sameTime = (a: string, b: string) => Date.parse(a) === Date.parse(b);
+  const uncovered = [
+    terms.stake !== DEFAULTS.stake && !has('stake') && 'STAKE',
+    terms.rebuyBelow !== DEFAULTS.rebuyBelow && !has('rebuyBelow') && 'REBUY_BELOW',
+    !sameTime(competition.start, DEFAULTS.start) && !has('start') && 'COMPETITION_START',
+    !sameTime(competition.end, DEFAULTS.end) && !has('end') && 'COMPETITION_END',
+    competition.timezone !== DEFAULTS.timezone && !has('start', 'end', 'timezone') && 'TIMEZONE',
+  ].filter(Boolean);
+  if (uncovered.length)
+    throw new Error(
+      `${DEFAULTS.rulesFile} does not reflect ${uncovered.join(', ')}. Set RULES_FILE to rules that match, or use placeholders such as {{stake}}.`,
+    );
+}
+
 export function buildRules(settings: Config) {
-  const competitionRules = renderRules(read(settings.rulesFile), settings);
+  const source = read(settings.rulesFile);
+  checkBundledRules(source, settings);
+  const competitionRules = renderRules(source, settings);
   const text = settings.sandbox ? SANDBOX_NOTICE + competitionRules : competitionRules;
   return { text, version: sha256(text) };
 }

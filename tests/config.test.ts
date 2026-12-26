@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadConfig } from '../server/config.ts';
 import { calculate, type Event } from '../server/ledger.ts';
-import { buildRules, renderRules } from '../server/rules.ts';
+import { buildRules, checkBundledRules, renderRules } from '../server/rules.ts';
 
 const sandboxEnv = { APP_ENV: 'sandbox', DATABASE_URL: 'postgres://u:p@db/bigtrout_dev' };
 
@@ -79,6 +79,21 @@ test('the live rules hash is unchanged in normal and sandbox mode', () => {
     buildRules(loadConfig(sandboxEnv)).version,
     '11ad44b85c07e629428a11fe46b0fca7f99bea687843de3dfbc054f1a5d34904',
   );
+});
+test('bundled rules cannot be used with amounts or dates they do not state', () => {
+  for (const [env, name] of [
+    [{ STAKE: '500' }, 'STAKE'],
+    [{ REBUY_BELOW: '50' }, 'REBUY_BELOW'],
+    [{ COMPETITION_END: '2027-01-01T00:00:00Z' }, 'COMPETITION_END'],
+    [{ TIMEZONE: 'Europe/London' }, 'TIMEZONE'],
+  ] as const) {
+    assert.throws(() => buildRules(loadConfig(env)), new RegExp(name));
+    assert.throws(() => buildRules(loadConfig({ ...sandboxEnv, ...env })), new RegExp(name));
+    // A template that states the setting, or the operator's own file, is accepted.
+    checkBundledRules('{{stake}} {{rebuyBelow}} {{start}} {{end}}', loadConfig(env));
+    checkBundledRules('', loadConfig({ ...env, RULES_FILE: 'docs/RULES-original.md' }));
+  }
+  buildRules(loadConfig({ COMPETITION_END: '2026-12-29T12:00:00-06:00', STAKE: '100.00' }));
 });
 test('rules placeholders are filled from the settings and typos are rejected', () => {
   const config = loadConfig({ STAKE: '250', TIMEZONE: 'America/Chicago' });

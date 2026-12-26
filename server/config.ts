@@ -36,6 +36,16 @@ const isTimezone = (value: string) => {
   }
 };
 
+/** The competition the bundled rules file describes. */
+export const DEFAULTS = {
+  start: '2026-09-29T17:00:00Z',
+  end: '2026-12-29T18:00:00Z',
+  timezone: 'America/Chicago',
+  stake: '100',
+  rebuyBelow: '20',
+  rulesFile: 'docs/RULES.md',
+};
+
 const schema = z.object({
   APP_ENV: text('production'),
   DATABASE_URL: optional(z.string().optional()),
@@ -49,12 +59,12 @@ const schema = z.object({
   ALPACA_OPTION_FEED: text('indicative'),
   ALPACA_CREDENTIALS_FILE: text('/run/bigtrout/alpaca.json'),
   BACKUP_STATUS_FILE: text('/run/bigtrout-backup/status.json'),
-  COMPETITION_START: instant('2026-09-29T17:00:00Z'),
-  COMPETITION_END: instant('2026-12-29T18:00:00Z'),
-  TIMEZONE: optional(z.string().default('America/Chicago').refine(isTimezone, 'Unknown time zone')),
-  STAKE: dollars('100'),
-  REBUY_BELOW: dollars('20'),
-  RULES_FILE: text('docs/RULES.md'),
+  COMPETITION_START: instant(DEFAULTS.start),
+  COMPETITION_END: instant(DEFAULTS.end),
+  TIMEZONE: optional(z.string().default(DEFAULTS.timezone).refine(isTimezone, 'Unknown time zone')),
+  STAKE: dollars(DEFAULTS.stake),
+  REBUY_BELOW: dollars(DEFAULTS.rebuyBelow),
+  RULES_FILE: text(DEFAULTS.rulesFile),
   ACCEPTED_RULES_VERSIONS: list,
 });
 

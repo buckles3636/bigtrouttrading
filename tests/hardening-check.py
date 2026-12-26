@@ -72,6 +72,8 @@ body = {
 }
 assert a.call("register", {**body, "password": "12345", "confirmPassword": "12345"})[0] == 400
 assert a.call("register", body, {"Origin": "https://evil.invalid"})[0] == 403
+# A confirmation given for a different amount than the configured stake records nothing.
+assert a.call("register", {**body, "confirmedStake": "500"})[0] == 400
 assert a.call("register", body)[0] == 200
 assert b.call("register", {**body, "name": "Marlow"})[0] == 200
 me = a.call("pond")[1]["me"]["id"]

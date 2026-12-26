@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { equalSecret, hashPassword, hashToken, verifyPassword } from '../auth.ts';
-import { config } from '../config.ts';
+import { config, DEFAULTS } from '../config.ts';
 import { db, transaction } from '../db.ts';
 import { HttpError } from '../http-error.ts';
 import { normalizeName } from '../names.ts';
@@ -18,6 +18,8 @@ const registration = z.object({
   confirmPassword: z.string(),
   ...acceptedRules,
   confirmedFunding: z.literal(true),
+  /** The amount shown beside that confirmation. Pages that predate it showed the default. */
+  confirmedStake: z.string().default(DEFAULTS.stake),
 });
 const credentials = z.object({ name: z.string().max(100), password: z.string().max(128) });
 const passwordReset = z.object({ token: z.string().min(32).max(200), password: passwordSchema });
@@ -45,13 +47,15 @@ export async function authRoutes(app: FastifyInstance) {
       throw new HttpError(401, 'Incorrect new-user password');
     if (body.password !== body.confirmPassword)
       throw new HttpError(400, 'Personal passwords must match');
+    const { stake } = config.terms;
+    if (body.confirmedStake !== stake)
+      throw new HttpError(400, `The starting stake is $${stake}. Reload the page and confirm it.`);
     const name = parseName(body.name);
     if (Date.now() >= Date.parse(config.schedule.end))
       throw new HttpError(403, 'Competition registration has closed');
 
     const passwordHash = await passwordWork(() => hashPassword(body.password));
     const id = randomUUID();
-    const { stake } = config.terms;
     const initial = {
       type: 'initial',
       amount: stake,

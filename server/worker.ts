@@ -4,6 +4,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { db, events, quotes, transaction } from './db.ts';
 import { automaticRebuy } from './rebuy.ts';
 import { config } from './config.ts';
+// Stops the worker too when the settings contradict the rules players agreed to.
+import './rules.ts';
 import { groupEvents } from './board.ts';
 import { openPriceGroups, marketQuote, parallelLimit, sameQuote } from './pricing.ts';
 async function tick() {
