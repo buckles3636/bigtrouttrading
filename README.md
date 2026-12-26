@@ -1,6 +1,6 @@
-<h1><img src="public/favicon.svg" alt="Big Trout logo" width="36" height="36" valign="middle"> Big Trout Trading</h1>
+<h1><img src="public/favicon.svg" alt="" width="36" height="36" valign="middle"> Big Trout Trading</h1>
 
-Self-hosted trading competition tracker with a shared trade tape, live valuations, and public standings, running live at [example.com](https://example.com).
+Run a trading competition with your friends. Everyone starts with the same stake, posts their trades, and the standings move with the market.
 
 [![CI](https://github.com/buckles3636/bigtrouttrading/actions/workflows/ci.yml/badge.svg)](https://github.com/buckles3636/bigtrouttrading/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -9,22 +9,35 @@ Self-hosted trading competition tracker with a shared trade tape, live valuation
 
 ## Run it
 
+You need Docker.
+
 ```sh
-./setup.sh --demo   # start on http://localhost:8100 with 8 fictional players
-./setup.sh          # start an empty competition on http://localhost:8100
+git clone https://github.com/buckles3636/bigtrouttrading.git
+cd bigtrouttrading
+./setup.sh --demo
 ```
 
-`./setup.sh` creates `.env` with generated secrets and noon competition dates, builds and starts the Docker Compose stack, and prints the site URL, the player joining password, and a 24-hour link to set the first admin password (`Pond Keeper`). See [docs/HOSTING.md](docs/HOSTING.md) for HTTPS, live stock prices, email, backups, updates, and practice mode.
+Open http://localhost:8100 and look around with eight invented players. The script also prints the password for joining and a link for the admin account.
+
+To start your own competition, clear the demo and run setup without it. This deletes everything in the database:
+
+```sh
+docker compose down -v && rm .env
+./setup.sh
+```
+
+[Hosting guide](docs/HOSTING.md): your own domain, stock prices, email, backups and updates.
 
 ## What it does
 
-- Tracks stocks, ETFs, options, crypto, Coinbase US perpetual futures, Kalshi prediction contracts, and custom assets.
-- Replays an append-only ledger of trades, cash movements, fees, withdrawals, and automatic rebuys when total value drops below the rebuy line.
-- Prices open positions every minute from Alpaca, Coinbase, and Kalshi, and settles finalized Kalshi contracts automatically.
-- Plots portfolio value against money put in across full-history and windowed charts, plus a fullscreen grid of every player.
-- Requires players to accept a SHA-256 hashed copy of `docs/RULES.md` before trading and re-accept after rule changes.
-- Gives admins an edit, add, and remove flow with a before/after standing preview, a public reason on the tape, and an audit log.
-- Supports optional SMTP password resets and an isolated `/dev/` sandbox for practice.
+- Tracks stocks, ETFs, options, crypto, crypto futures, Kalshi bets and custom assets.
+- Updates prices every minute and settles finished Kalshi bets by itself.
+- Charts what each player has against what they put in.
+- Tops up a player who falls below a set amount, and counts that money against them.
+- Shows every trade to everyone, including corrections and the reason for them.
+- Lets an admin add, fix or remove a trade, with a preview of the new standings.
+- Asks every player to accept the rules, and asks again when they change.
+- Resets forgotten passwords by email, if you add a mail account.
 
 ## Screens
 
@@ -53,23 +66,31 @@ React 19 and TypeScript on the frontend, Fastify 5 and Node 24 on the server, Po
 
 ## Worth a look
 
-- **Append-only ledger with replayed corrections**: editing or removing an entry voids it and writes a replacement in place so replay produces the corrected history ([server/corrections.ts](server/corrections.ts)).
-- **Exact decimal money**: cash, quantities, fees, multipliers, and P&L use `Decimal` arithmetic instead of binary floats ([server/ledger.ts](server/ledger.ts)).
-- **A price feed failure never becomes zero**: missing, crossed, or closing quotes stay unpriced or stale rather than marking a holding at `$0` and firing a false rebuy ([server/pricing.ts](server/pricing.ts)).
-- **Least-privilege database roles**: `setup` runs migrations as database owner, then grants `trout_api` and `trout_worker` only the table and column operations each process uses ([scripts/setup.ts](scripts/setup.ts)).
-- **Settings in one place**: every environment variable is parsed and validated once at startup with Zod, including cross-field competition checks ([server/config.ts](server/config.ts)).
+- **Append-only ledger with replayed corrections**: editing or removing a trade voids the old row and replays history with the replacement ([server/corrections.ts](server/corrections.ts)).
+- **Exact decimal money**: cash, prices, quantities, and fees use decimal math instead of floating-point numbers ([server/ledger.ts](server/ledger.ts)).
+- **A price feed failure never becomes zero**: bad or missing quotes leave a holding unpriced instead of turning it into a false loss ([server/pricing.ts](server/pricing.ts)).
+- **Least-privilege database roles**: setup runs migrations as owner, then gives the web server and worker only the table permissions they need ([scripts/setup.ts](scripts/setup.ts)).
+- **Settings in one place**: every environment variable is read and checked once at startup ([server/config.ts](server/config.ts)).
 
 ## Development
 
-Requires Node 24 and PostgreSQL.
+Requires Node 24 and Docker for the database tests.
 
 ```sh
 npm ci
-npm test                  # unit tests
-npm run build             # typecheck and build dist/ and dist-dev/
-npm run format:check      # Prettier check
-TEST_DATABASE_URL=... npm run test:integration
-TEST_DATABASE_URL=... npm run test:browser
+npm test
+npm run build
+npm run format:check
+```
+
+The integration and browser tests need a throwaway Postgres container (wait a few seconds for it to finish starting):
+
+```sh
+docker run --rm -d --name trout-test -p 127.0.0.1:5433:5432 -e POSTGRES_PASSWORD=test postgres:17-alpine
+export TEST_DATABASE_URL=postgres://postgres:test@localhost:5433/postgres
+npm run test:integration
+npm run test:browser      # needs: npm run build && npx playwright install chromium
+docker stop trout-test
 ```
 
 ## License

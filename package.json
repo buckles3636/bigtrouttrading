@@ -1,6 +1,6 @@
 {
   "name": "bigtrout",
-  "description": "Self-hosted trading competition tracker with an append-only ledger and live market pricing.",
+  "description": "Run a trading competition with your friends.",
   "license": "MIT",
   "repository": {
     "type": "git",
