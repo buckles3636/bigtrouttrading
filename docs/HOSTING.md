@@ -31,16 +31,26 @@ Any proxy that preserves the browser's `Origin` header works (nginx, Traefik, Ap
 
 ## Stock and option prices
 
-Coinbase (crypto and US perpetual futures) and Kalshi (prediction contracts) work without an API key. For stocks, ETFs, and options, create a free Alpaca Markets account, generate an API key pair, and set these lines in `.env`:
+Coinbase (crypto and US perpetual futures) and Kalshi (prediction contracts) work without an API key. Stocks, ETFs, and options need a free Alpaca Markets account:
 
-```env
-ALPACA_KEY=your-key
-ALPACA_SECRET=your-secret
-ALPACA_STOCK_FEED=iex
-ALPACA_OPTION_FEED=indicative
-```
+1. Create a free account at [app.alpaca.markets/signup](https://app.alpaca.markets/signup).
+2. In the Alpaca dashboard, open **API Keys** in the right-hand sidebar, generate a key pair, and copy the key and the secret.
+3. In `.env`, set `ALPACA_KEY` and `ALPACA_SECRET`:
 
-Run `./setup.sh` to apply. Only the `worker` container receives `ALPACA_KEY` and `ALPACA_SECRET`.
+   ```env
+   ALPACA_KEY=your-key
+   ALPACA_SECRET=your-secret
+   ALPACA_STOCK_FEED=iex
+   ALPACA_OPTION_FEED=indicative
+   ```
+
+4. Run `./setup.sh` to apply.
+
+The free **Basic** plan is enough. It gives live stock prices from the IEX exchange and "indicative" option prices, which can differ a little from the market. With a paid Alpaca plan, set `ALPACA_STOCK_FEED=sip` and `ALPACA_OPTION_FEED=opra` instead.
+
+Coinbase and Kalshi need no account. Alpaca is the only stock source built in. To use another one, start with [server/alpaca.ts](../server/alpaca.ts) and [server/pricing.ts](../server/pricing.ts), where the feeds are picked.
+
+Only the `worker` container receives `ALPACA_KEY` and `ALPACA_SECRET`.
 
 ## Email
 

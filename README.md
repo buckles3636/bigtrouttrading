@@ -28,6 +28,16 @@ docker compose down -v && rm .env
 
 [Hosting guide](docs/HOSTING.md): your own domain, stock prices, email, backups and updates.
 
+## Where prices come from
+
+| What you trade | Source | Account |
+| --- | --- | --- |
+| Stocks, ETFs, options | [Alpaca](https://alpaca.markets) | Free account, needs a key |
+| Crypto and crypto futures | [Coinbase](https://www.coinbase.com) | None |
+| Kalshi bets | [Kalshi](https://kalshi.com) | None |
+
+For live stock prices, [create a free Alpaca account](https://app.alpaca.markets/signup), make an API key and add it to `.env` ([how](docs/HOSTING.md#stock-and-option-prices)). Without a key, everything else still works, but stocks and options have no live price: an admin reviews each position, and until then the player's total shows "Awaiting price".
+
 ## What it does
 
 - Tracks stocks, ETFs, options, crypto, crypto futures, Kalshi bets and custom assets.
