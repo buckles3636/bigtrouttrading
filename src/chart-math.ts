@@ -87,20 +87,74 @@ export function baselinePath(points: ChartPoint[], x: Scale, y: Scale) {
       path += `H${f(x(known[i].t))}V${f(y(known[i].paidIn!))}`;
   return path + `H${f(x(known.at(-1)!.t))}`;
 }
-// Fills between the line and the money put in, or down to a floor when that is out of view.
-export function areaPath(points: ChartPoint[], x: Scale, y: Scale, floor: number | null = null) {
-  const base = (p: Valued) => floor ?? y(p.paidIn);
-  return runs(points)
-    .filter((r) => r.length > 1)
-    .map((run) => {
-      let path =
-        run.map((p, i) => `${i ? 'L' : 'M'}${f(x(p.t))},${f(y(p.value))}`).join('') +
-        `V${f(base(run.at(-1)!))}`;
-      for (let i = run.length - 1; i > 0; i--)
-        if (base(run[i]) !== base(run[i - 1])) path += `H${f(x(run[i].t))}V${f(base(run[i - 1]))}`;
-      return path + `H${f(x(run[0].t))}Z`;
-    })
-    .join('');
+type Segment = { x0: number; y0: number; x1: number; y1: number; base: number };
+
+function polygonPath(segments: Segment[]) {
+  if (!segments.length) return '';
+  let path = `M${f(segments[0].x0)},${f(segments[0].y0)}`;
+  for (let i = 0; i < segments.length; i++) {
+    const s = segments[i];
+    if (i > 0 && (s.x0 !== segments[i - 1].x1 || s.y0 !== segments[i - 1].y1))
+      path += `L${f(s.x0)},${f(s.y0)}`;
+    path += `L${f(s.x1)},${f(s.y1)}`;
+  }
+  path += `V${f(segments.at(-1)!.base)}`;
+  for (let i = segments.length - 1; i > 0; i--)
+    if (segments[i].base !== segments[i - 1].base)
+      path += `H${f(segments[i].x0)}V${f(segments[i - 1].base)}`;
+  return path + `H${f(segments[0].x0)}Z`;
+}
+
+// Fills between the line and money put in (or down to a floor when that is out of view), split into gain and loss.
+export function areaPaths(points: ChartPoint[], x: Scale, y: Scale, floor: number | null = null) {
+  let gain = '',
+    loss = '',
+    side: 'gain' | 'loss' | null = null,
+    group: Segment[] = [];
+  const flush = () => {
+    if (!group.length || !side) return;
+    if (side === 'gain') gain += polygonPath(group);
+    else loss += polygonPath(group);
+    group = [];
+    side = null;
+  };
+  const push = (next: 'gain' | 'loss', segment: Segment) => {
+    if (side !== next) {
+      flush();
+      side = next;
+    }
+    group.push(segment);
+  };
+  for (const run of runs(points)) {
+    for (let i = 1; i < run.length; i++) {
+      const a = run[i - 1],
+        b = run[i],
+        xa = x(a.t),
+        xb = x(b.t);
+      if (xa === xb) continue;
+      const ya = y(a.value),
+        yb = y(b.value),
+        paid = a.paidIn,
+        base = floor ?? y(paid),
+        da = a.value - paid,
+        db = b.value - paid;
+      if (da >= 0 && db >= 0) {
+        if (da > 0 || db > 0 || floor !== null)
+          push('gain', { x0: xa, y0: ya, x1: xb, y1: yb, base });
+        else flush();
+      } else if (da <= 0 && db <= 0) {
+        push('loss', { x0: xa, y0: ya, x1: xb, y1: yb, base });
+      } else {
+        const frac = (paid - a.value) / (b.value - a.value),
+          xm = xa + frac * (xb - xa),
+          ym = y(paid);
+        push(da < 0 ? 'loss' : 'gain', { x0: xa, y0: ya, x1: xm, y1: ym, base });
+        push(db < 0 ? 'loss' : 'gain', { x0: xm, y0: ym, x1: xb, y1: yb, base });
+      }
+    }
+    flush();
+  }
+  return { gain, loss };
 }
 
 // Money put in stays in view unless it would squash the line (a quiet day far above it).

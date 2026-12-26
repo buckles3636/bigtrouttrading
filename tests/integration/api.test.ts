@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, describe, test } from 'node:test';
+import pg from 'pg';
 import { hashPassword } from '../../server/auth.ts';
+import { migrate } from '../../server/db.ts';
 import { Client, skip, startStack, type Stack } from './stack.ts';
 
 const OLD_VERSION = 'a'.repeat(64);
@@ -278,5 +280,54 @@ describe('API', { skip }, () => {
       evidence: 'Integration test evidence',
     };
     assert.equal((await admin.call('marks', mark)).status, 200);
+  });
+
+  test('migrations bypass the pool statement timeout and keep quotes writable', async () => {
+    await stack.db.query('DROP INDEX quotes_settled, quotes_received');
+    const tight = new pg.Pool({
+      connectionString: stack.db.options.connectionString,
+      max: 2,
+      statement_timeout: 50,
+    });
+    const holder = await stack.db.connect();
+    try {
+      await assert.rejects(tight.query('SELECT pg_sleep(0.2)'), /statement timeout/);
+      // An open transaction writing to quotes forces CREATE INDEX CONCURRENTLY to wait past 50 ms.
+      await holder.query('BEGIN');
+      await holder.query(
+        "INSERT INTO quotes(instrument_id,price,as_of,source,quality) VALUES('fixture:stock',1,now(),'test','live')",
+      );
+      const migrating = migrate(tight);
+      await new Promise((done) => setTimeout(done, 150));
+      // A running site must still be able to write new prices while the index build waits.
+      const writer = new pg.Pool({
+        connectionString: stack.db.options.connectionString,
+        max: 1,
+        statement_timeout: 500,
+      });
+      try {
+        await writer.query(
+          "INSERT INTO quotes(instrument_id,price,as_of,source,quality) VALUES('fixture:stock',2,now(),'test','live')",
+        );
+      } finally {
+        await writer.end();
+      }
+      await holder.query('COMMIT');
+      await migrating;
+      const valid = await stack.db.query(
+        `SELECT c.relname FROM pg_class c JOIN pg_index i ON i.indexrelid=c.oid
+         WHERE c.relname IN ('quotes_latest','quotes_settled','quotes_received') AND i.indisvalid`,
+      );
+      assert.equal(valid.rowCount, 3);
+      // The connection returned to the pool must still enforce its timeout.
+      await assert.rejects(tight.query('SELECT pg_sleep(0.2)'), /statement timeout/);
+      // Overlapping migrations with a dropped index must serialize without deadlocking.
+      await stack.db.query('DROP INDEX quotes_received');
+      await Promise.all([migrate(tight), migrate(tight)]);
+    } finally {
+      await holder.query('ROLLBACK').catch(() => {});
+      holder.release();
+      await tight.end();
+    }
   });
 });

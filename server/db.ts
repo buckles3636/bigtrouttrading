@@ -27,9 +27,44 @@ export async function transaction<T>(
     client.release();
   }
 }
-export async function migrate() {
-  await db.query(`BEGIN; SELECT pg_advisory_xact_lock(20260928);
-CREATE TABLE IF NOT EXISTS users(id uuid PRIMARY KEY,name text NOT NULL,role text NOT NULL DEFAULT 'participant',created_at timestamptz NOT NULL DEFAULT now());
+const concurrentIndexes = [
+  [
+    'snapshots_user_time',
+    'CREATE INDEX CONCURRENTLY IF NOT EXISTS snapshots_user_time ON snapshots(user_id,at)',
+  ],
+  [
+    'quotes_latest',
+    'CREATE INDEX CONCURRENTLY IF NOT EXISTS quotes_latest ON quotes(instrument_id,as_of DESC,id DESC)',
+  ],
+  [
+    'quotes_settled',
+    "CREATE INDEX CONCURRENTLY IF NOT EXISTS quotes_settled ON quotes(instrument_id,as_of) WHERE source='Kalshi settlement'",
+  ],
+  [
+    'quotes_received',
+    'CREATE INDEX CONCURRENTLY IF NOT EXISTS quotes_received ON quotes(instrument_id,received_at)',
+  ],
+] as const;
+
+export async function migrate(pool: pg.Pool = db) {
+  const client = await pool.connect();
+  let locked = false;
+  let inTx = false;
+  let broken = false;
+  try {
+    // Migrations can build large indexes; clear the pool's request timeout for this connection.
+    await client.query('SET statement_timeout = 0');
+    // Poll instead of blocking in pg_advisory_lock: a blocked statement holds a snapshot that
+    // deadlocks against another migrator's CREATE INDEX CONCURRENTLY.
+    while (
+      !(await client.query<{ ok: boolean }>('SELECT pg_try_advisory_lock(20260928) AS ok')).rows[0]
+        .ok
+    )
+      await new Promise((done) => setTimeout(done, 100));
+    locked = true;
+    await client.query('BEGIN');
+    inTx = true;
+    await client.query(`CREATE TABLE IF NOT EXISTS users(id uuid PRIMARY KEY,name text NOT NULL,role text NOT NULL DEFAULT 'participant',created_at timestamptz NOT NULL DEFAULT now());
 ALTER TABLE users ADD COLUMN IF NOT EXISTS name_key text;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash text;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS rules_version text;
@@ -39,7 +74,6 @@ CREATE TABLE IF NOT EXISTS rule_versions(version text PRIMARY KEY,content text N
 CREATE TABLE IF NOT EXISTS rule_acceptances(user_id uuid NOT NULL REFERENCES users(id),version text NOT NULL,accepted_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(user_id,version));
 INSERT INTO rule_acceptances(user_id,version,accepted_at) SELECT id,rules_version,rules_accepted_at FROM users WHERE rules_version IS NOT NULL AND rules_accepted_at IS NOT NULL ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS snapshots(id bigserial PRIMARY KEY,user_id uuid NOT NULL REFERENCES users(id),at timestamptz NOT NULL DEFAULT now(),equity numeric,profit numeric,stale boolean NOT NULL DEFAULT false);
-CREATE INDEX IF NOT EXISTS snapshots_user_time ON snapshots(user_id,at);
 CREATE TABLE IF NOT EXISTS password_resets(token_hash text PRIMARY KEY,user_id uuid NOT NULL REFERENCES users(id),expires_at timestamptz NOT NULL,used_at timestamptz);
 CREATE TABLE IF NOT EXISTS sessions(token_hash text PRIMARY KEY,user_id uuid NOT NULL REFERENCES users(id),expires_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS events(id uuid PRIMARY KEY,user_id uuid NOT NULL REFERENCES users(id),request_id uuid NOT NULL,data jsonb NOT NULL,published_at timestamptz NOT NULL DEFAULT clock_timestamp(),UNIQUE(user_id,request_id));
@@ -67,11 +101,28 @@ CREATE TABLE IF NOT EXISTS admin_actions(id bigserial PRIMARY KEY,request_id uui
 CREATE TABLE IF NOT EXISTS snapshot_rebuilds(id bigserial PRIMARY KEY,user_id uuid NOT NULL REFERENCES users(id),since timestamptz NOT NULL);
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
 CREATE TABLE IF NOT EXISTS quotes(id bigserial PRIMARY KEY,instrument_id text NOT NULL,price numeric NOT NULL CHECK(price>=0),as_of timestamptz NOT NULL,source text NOT NULL,quality text NOT NULL,received_at timestamptz NOT NULL DEFAULT now());
-CREATE INDEX IF NOT EXISTS quotes_latest ON quotes(instrument_id,as_of DESC,id DESC);
-CREATE INDEX IF NOT EXISTS quotes_settled ON quotes(instrument_id,as_of) WHERE source='Kalshi settlement';
-CREATE INDEX IF NOT EXISTS quotes_received ON quotes(instrument_id,received_at);
-CREATE TABLE IF NOT EXISTS manual_marks(id uuid PRIMARY KEY,user_id uuid NOT NULL REFERENCES users(id),instrument_id text NOT NULL,price numeric NOT NULL,as_of timestamptz NOT NULL,evidence text NOT NULL,published_at timestamptz NOT NULL DEFAULT now());
-COMMIT;`);
+CREATE TABLE IF NOT EXISTS manual_marks(id uuid PRIMARY KEY,user_id uuid NOT NULL REFERENCES users(id),instrument_id text NOT NULL,price numeric NOT NULL,as_of timestamptz NOT NULL,evidence text NOT NULL,published_at timestamptz NOT NULL DEFAULT now());`);
+    await client.query('COMMIT');
+    inTx = false;
+    // Rebuild any index left invalid by an interrupted concurrent build.
+    const invalid = await client.query<{ name: string }>(
+      `SELECT c.relname AS name FROM pg_class c JOIN pg_index i ON i.indexrelid=c.oid
+       JOIN pg_namespace n ON n.oid=c.relnamespace
+       WHERE n.nspname=current_schema() AND c.relname=ANY($1) AND NOT i.indisvalid`,
+      [concurrentIndexes.map(([name]) => name)],
+    );
+    for (const { name } of invalid.rows)
+      await client.query(`DROP INDEX CONCURRENTLY IF EXISTS ${client.escapeIdentifier(name)}`);
+    for (const [, sql] of concurrentIndexes) await client.query(sql);
+  } catch (error) {
+    if (inTx) await client.query('ROLLBACK').catch(() => (broken = true));
+    throw error;
+  } finally {
+    if (locked)
+      await client.query('SELECT pg_advisory_unlock(20260928)').catch(() => (broken = true));
+    await client.query('RESET statement_timeout').catch(() => (broken = true));
+    client.release(broken);
+  }
 }
 /** The whole ledger, or one player's, in replay order. */
 export async function events(client: pg.Pool | pg.PoolClient = db, userId?: string) {

@@ -99,23 +99,38 @@ describe('site', { skip }, () => {
   test('a hidden page stops polling', async () => {
     const visitor = await open();
     let calls = 0;
+    const isPoll = (url: string) => /\/api\/(pond|public-board)$/.test(url);
     visitor.on('request', (r) => {
-      if (/\/api\/(pond|public-board)$/.test(r.url())) calls++;
+      if (isPoll(r.url())) calls++;
     });
     await visitor.clock.install();
+    const first = visitor.waitForResponse((r) => isPoll(r.url()));
     await visitor.goto(stack.origin);
-    await expect(visitor.getByRole('heading', { name: 'Dive back in.' })).toBeVisible();
+    await first;
+    // Wait until the first poll has rendered so visiblePoll has scheduled the next timer.
+    await expect(visitor.getByRole('heading', { name: 'THE POND.' })).toBeVisible();
+    const second = visitor.waitForResponse((r) => isPoll(r.url()));
     await visitor.clock.fastForward(16000);
-    await expect.poll(() => calls).toBeGreaterThan(1);
+    await second;
+    assert.ok(calls >= 2);
+    // Let the second poll's finally block run before hiding the tab.
+    await visitor.evaluate(() => new Promise((done) => queueMicrotask(() => done(undefined))));
     await visitor.evaluate(() => {
       Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
       document.dispatchEvent(new Event('visibilitychange'));
     });
-    await visitor.waitForTimeout(250);
     const before = calls;
     await visitor.clock.fastForward(45000);
-    await visitor.waitForTimeout(250);
+    await visitor.evaluate(() => new Promise((done) => queueMicrotask(() => done(undefined))));
     assert.equal(calls, before);
+    // Becoming visible resumes polling immediately.
+    const resumed = visitor.waitForResponse((r) => isPoll(r.url()));
+    await visitor.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await resumed;
+    assert.ok(calls > before);
     await visitor.close();
     assert.deepEqual(errors, []);
   });

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  areaPath,
+  areaPaths,
   baselinePath,
   dateTicks as ticks,
   dateTicks as zoned,
@@ -45,7 +45,8 @@ test('a missing valuation breaks the line and the fill, and is never bridged', (
     [2, 2],
   );
   assert.equal(linePaths(p, x, y).solid, 'M0.0,100.0L1.0,110.0M3.0,120.0L4.0,125.0');
-  assert.equal(areaPath(p, x, y).split('Z').length - 1, 2);
+  assert.equal(areaPaths(p, x, y).gain.split('Z').length - 1, 2);
+  assert.equal(areaPaths(p, x, y).loss, '');
   assert.equal(p[2].paidIn, 100); // Money put in is still known during the gap.
 });
 test('only the stretch valued at last available prices is dashed', () => {
@@ -60,7 +61,22 @@ test('only the stretch valued at last available prices is dashed', () => {
 test('money put in steps up at a rebuy and the fill follows it', () => {
   const p = toPoints([h(0, 100), h(5, 19), h(5, 100, -81), h(9, 120, -61)]);
   assert.equal(baselinePath(p, x, y), 'M0.0,100.0H5.0V181.0H9.0');
-  assert.equal(areaPath(p, x, y), 'M0.0,100.0L5.0,19.0L5.0,100.0L9.0,120.0V181.0H5.0V100.0H0.0Z');
+  assert.deepEqual(areaPaths(p, x, y), {
+    gain: '',
+    loss: 'M0.0,100.0L5.0,19.0L5.0,100.0L9.0,120.0V181.0H5.0V100.0H0.0Z',
+  });
+});
+test('area fills split cleanly at crossings between loss and gain', () => {
+  const crossed = toPoints([h(0, 90), h(10, 110), h(20, 120)]);
+  assert.deepEqual(areaPaths(crossed, x, y), {
+    gain: 'M5.0,100.0L10.0,110.0L20.0,120.0V100.0H5.0Z',
+    loss: 'M0.0,90.0L5.0,100.0V100.0H0.0Z',
+  });
+  const underwater = toPoints([h(0, 42), h(5, 44)]);
+  assert.deepEqual(areaPaths(underwater, x, y, 0), {
+    gain: '',
+    loss: 'M0.0,42.0L5.0,44.0V0.0H0.0Z',
+  });
 });
 test('headline gain equals the card profit, and a rebuy inside the window is not a gain', () => {
   const s = summarize(toPoints([h(0, 60, -40), h(1, 19, -81), h(2, 100, -81), h(3, 110, -71)]));

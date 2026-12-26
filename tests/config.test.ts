@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { loadConfig } from '../server/config.ts';
 import { calculate, type Event } from '../server/ledger.ts';
@@ -113,4 +114,50 @@ test('only a configured Alpaca key or flag turns live stock prices on', () => {
   assert.equal(loadConfig({ ALPACA_KEY: 'k' }).alpaca.configured, false);
   assert.equal(loadConfig({ ALPACA_KEY: 'k', ALPACA_SECRET: 's' }).alpaca.configured, true);
   assert.equal(loadConfig({ ALPACA_CONFIGURED: 'true' }).alpaca.configured, true);
+});
+
+test('setup.sh sets competition start and end to 12:00 in TIMEZONE', (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'setup-env-'));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const fakeDocker = join(folder, 'docker');
+  writeFileSync(fakeDocker, '#!/bin/sh\nexit 0\n');
+  chmodSync(fakeDocker, 0o755);
+  const root = resolve(import.meta.dirname, '..');
+  const parseEnv = (file: string) =>
+    Object.fromEntries(
+      readFileSync(file, 'utf8')
+        .split('\n')
+        .filter((line) => /^[A-Z_]+=/.test(line))
+        .map((line) => {
+          const i = line.indexOf('=');
+          return [line.slice(0, i), line.slice(i + 1)];
+        }),
+    );
+  const clockIn = (iso: string, timeZone: string) =>
+    new Date(iso)
+      .toLocaleTimeString('en-US', { timeZone, hour: 'numeric', minute: '2-digit' })
+      .replace(/\u202f/g, ' ');
+
+  for (const [name, args, tz] of [
+    ['default', [], undefined],
+    ['demo', ['--demo'], undefined],
+    ['ny', [], 'America/New_York'],
+  ] as const) {
+    const envFile = join(folder, `${name}.env`);
+    execFileSync('sh', [join(root, 'setup.sh'), ...args], {
+      cwd: root,
+      env: {
+        PATH: `${folder}:${process.env.PATH}`,
+        ENV_FILE: envFile,
+        ...(tz ? { TIMEZONE: tz } : {}),
+      },
+    });
+    const env = parseEnv(envFile);
+    const zone = tz ?? 'America/Chicago';
+    assert.equal(env.TIMEZONE, zone);
+    assert.equal(clockIn(env.COMPETITION_START, zone), '12:00 PM');
+    assert.equal(clockIn(env.COMPETITION_END, zone), '12:00 PM');
+    assert.ok(Date.parse(env.COMPETITION_START) <= Date.now());
+    assert.ok(Date.parse(env.COMPETITION_END) > Date.now());
+  }
 });
