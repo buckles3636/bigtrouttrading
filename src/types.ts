@@ -1,5 +1,6 @@
 import type { SettlementRow, TradeValue } from './components/TradeValue';
 import type { HistoryPoint } from './chart-math';
+import type { WinChances } from '../shared/competition';
 
 export type Rules = { sandbox: boolean; text: string; version: string };
 
@@ -41,6 +42,8 @@ export type Pond = {
   alpacaConfigured: boolean;
   me: Me;
   portfolios: Portfolio[];
+  /** Only after the end. */
+  chances?: WinChances | null;
   tape: any[];
   tapeValues?: Record<string, TradeValue>;
   settlements?: SettlementRow[];

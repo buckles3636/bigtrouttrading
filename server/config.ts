@@ -84,6 +84,7 @@ const schema = z.object({
   MAIL_FROM: optional(z.string().transform(mailbox).optional()),
   COMPETITION_START: instant(DEFAULTS.start),
   COMPETITION_END: instant(DEFAULTS.end),
+  COMPETITION_RESULTS_UNTIL: optional(z.string().datetime({ offset: true }).optional()),
   TIMEZONE: optional(z.string().default(DEFAULTS.timezone).refine(isTimezone, 'Unknown time zone')),
   STAKE: dollars(DEFAULTS.stake),
   REBUY_BELOW: dollars(DEFAULTS.rebuyBelow),
@@ -98,12 +99,16 @@ export function loadConfig(source: NodeJS.ProcessEnv) {
     throw new Error('Sandbox must use its isolated bigtrout_dev database');
   if (Date.parse(env.COMPETITION_START) >= Date.parse(env.COMPETITION_END))
     throw new Error('COMPETITION_START must be before COMPETITION_END');
+  const resultsUntil = env.COMPETITION_RESULTS_UNTIL ?? env.COMPETITION_END;
+  if (Date.parse(resultsUntil) < Date.parse(env.COMPETITION_END))
+    throw new Error('COMPETITION_RESULTS_UNTIL must not be before COMPETITION_END');
   if (!new Decimal(env.REBUY_BELOW).lt(env.STAKE))
     throw new Error('REBUY_BELOW must be less than STAKE');
 
   const competition: CompetitionSettings = {
     start: env.COMPETITION_START,
     end: env.COMPETITION_END,
+    resultsUntil,
     timezone: env.TIMEZONE,
   };
   return {
@@ -133,8 +138,13 @@ export function loadConfig(source: NodeJS.ProcessEnv) {
     competition,
     // The sandbox is always open for trading; the rules still describe the real competition.
     schedule: sandbox
-      ? { timezone: env.TIMEZONE, start: '2000-01-01T00:00:00Z', end: '2100-01-01T00:00:00Z' }
-      : { timezone: env.TIMEZONE, start: competition.start, end: competition.end },
+      ? {
+          timezone: env.TIMEZONE,
+          start: '2000-01-01T00:00:00Z',
+          end: '2100-01-01T00:00:00Z',
+          resultsUntil: '2100-01-01T00:00:00Z',
+        }
+      : competition,
     terms: { stake: env.STAKE, rebuyBelow: env.REBUY_BELOW },
     rulesFile: env.RULES_FILE,
     acceptedRulesVersions: env.ACCEPTED_RULES_VERSIONS,

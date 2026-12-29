@@ -10,7 +10,7 @@ const sha256 = (value: string) => createHash('sha256').update(value).digest('hex
 const SANDBOX_NOTICE =
   '# PUBLIC SANDBOX — SIMULATED MONEY ONLY\n\nThis is a practice environment. No real prize, funding or payment obligations apply. Trading is open now. The competition rules below are shown for rehearsal only.\n\n';
 
-/** Fills {{start}}, {{end}}, {{timezone}}, {{stake}} and {{rebuyBelow}} in a rules file. */
+/** Fills {{start}}, {{end}}, {{resultsUntil}}, {{timezone}}, {{stake}} and {{rebuyBelow}} in a rules file. */
 export function renderRules(text: string, { competition, terms }: Config) {
   const date = (value: string) =>
     new Date(value).toLocaleString('en-US', {
@@ -25,6 +25,7 @@ export function renderRules(text: string, { competition, terms }: Config) {
   const values: Record<string, string> = {
     start: date(competition.start),
     end: date(competition.end),
+    resultsUntil: date(competition.resultsUntil),
     timezone: competition.timezone,
     stake: terms.stake,
     rebuyBelow: terms.rebuyBelow,
@@ -48,6 +49,9 @@ export function checkBundledRules(source: string, { competition, terms, rulesFil
     terms.rebuyBelow !== DEFAULTS.rebuyBelow && !has('rebuyBelow') && 'REBUY_BELOW',
     !sameTime(competition.start, DEFAULTS.start) && !has('start') && 'COMPETITION_START',
     !sameTime(competition.end, DEFAULTS.end) && !has('end') && 'COMPETITION_END',
+    !sameTime(competition.resultsUntil, competition.end) &&
+      !has('resultsUntil') &&
+      'COMPETITION_RESULTS_UNTIL',
     competition.timezone !== DEFAULTS.timezone && !has('start', 'end', 'timezone') && 'TIMEZONE',
   ].filter(Boolean);
   if (uncovered.length)

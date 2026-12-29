@@ -11,6 +11,7 @@ import { isPlayer } from './ledger.ts';
 import { createMailer } from './mailer.ts';
 import { rebuildQueued } from './snapshots.ts';
 import { openPriceGroups, marketQuote, parallelLimit, sameQuote } from './pricing.ts';
+import { countsAtResult, loadContract, resultsClose } from './win-chances.ts';
 async function tick() {
   await db.query('DELETE FROM sessions WHERE expires_at<now()');
   await db.query('DELETE FROM password_resets WHERE expires_at<now()');
@@ -18,13 +19,21 @@ async function tick() {
   // Here and not in the mail loop, which does not run without a mail account.
   await db.query('DELETE FROM mail_outbox WHERE expires_at<now()');
   await db.query("DELETE FROM mail_log WHERE at<now()-interval '1 day'");
-  if (Date.now() >= Date.parse(config.schedule.end)) return;
+  const ended = Date.now() >= Date.parse(config.schedule.end);
+  if (ended && Date.now() >= resultsClose()) return;
   const [all, previous] = await Promise.all([events(), quotes()]);
   await parallelLimit(
     openPriceGroups(all, config.terms, previous),
     4,
     async ({ instrument, ids }) => {
       try {
+        // After the end every other position keeps its closing price.
+        if (
+          ended &&
+          (instrument.provider !== 'kalshi' ||
+            !countsAtResult(await loadContract(instrument.providerId)))
+        )
+          return;
         const q = await marketQuote(instrument);
         for (const id of ids)
           if (!sameQuote(previous[id], q))

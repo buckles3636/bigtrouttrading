@@ -5,6 +5,7 @@ import { chartHistory, historyQuery } from './chart-history.ts';
 import { loadBetNames, withBetNames } from './bet-names.ts';
 import { config } from './config.ts';
 import { publicCorrections } from './public-corrections.ts';
+import { publicChances, refreshContracts, resultsClose } from './win-chances.ts';
 
 export function groupEvents(all: Event[]) {
   const grouped = new Map<string, Event[]>();
@@ -55,6 +56,10 @@ export const boardCache = coalescedCache(5000, async () => {
     const now = calculate(grouped.get(u.id) || [], config.terms, marks);
     return { ...u, ...now, history: withCurrent(charts.get(u.id) || [], now, serverTime) };
   });
+  const now = Date.now();
+  if (now >= Date.parse(config.schedule.end) && now < resultsClose())
+    void refreshContracts(portfolios);
+  const chances = publicChances(portfolios);
   const books = new Map(
     players.map((u) => [
       u.id as string,
@@ -64,7 +69,7 @@ export const boardCache = coalescedCache(5000, async () => {
       },
     ]),
   );
-  return { all, recorded, portfolios, books, ...publicCorrections(all), serverTime };
+  return { all, recorded, portfolios, chances, books, ...publicCorrections(all), serverTime };
 });
 
 // Detailed single-player history for a selectable window: finer slices, plus the last point before the window so the

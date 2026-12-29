@@ -1,5 +1,6 @@
 import { byProfit, PlayerCard } from '../components/PlayerCard';
 import type { Holding } from '../components/entry/shared';
+import { WinChancesTable } from '../components/WinChances';
 import { ChartKey } from '../components/ValueChart';
 import { sandboxBuild } from '../client';
 import { money } from '../format';
@@ -138,6 +139,9 @@ export function Dashboard(props: DashboardProps) {
       </nav>
       {tab === 'pond' && (
         <>
+          {view.chances && (
+            <WinChancesTable chances={view.chances} players={view.portfolios} myId={pond?.me.id} />
+          )}
           <ChartKey />
           <div className="portfolio-grid">
             {byProfit(view.portfolios).map((p, i) => (

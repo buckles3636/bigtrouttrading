@@ -47,9 +47,10 @@ function publicPortfolio(p: Portfolio) {
 
 export function boardRoutes(app: FastifyInstance) {
   app.get('/api/public-board', async (req, reply) => {
-    const { portfolios, serverTime } = await boardCache.get();
+    const { portfolios, chances, serverTime } = await boardCache.get();
     return conditionalJSON(req, reply, {
       portfolios: portfolios.map(publicPortfolio),
+      chances,
       serverTime,
       sandbox: config.sandbox,
     });
@@ -97,7 +98,8 @@ export function boardRoutes(app: FastifyInstance) {
   // fields (me, rules acceptance) and trading require sign-in.
   app.get('/api/pond', async (req, reply) => {
     const me = await currentUser(req);
-    const { all, portfolios, books, corrections, replaced, serverTime } = await boardCache.get();
+    const { all, portfolios, chances, books, corrections, replaced, serverTime } =
+      await boardCache.get();
     // The latest entries for everyone, plus all of your own.
     const tape = all
       .filter((e) => !replaced.has(e.id))
@@ -126,6 +128,7 @@ export function boardRoutes(app: FastifyInstance) {
       schedule: config.schedule,
       scoringStatus: 'Live standings',
       portfolios,
+      chances,
       tape,
       tapeValues,
       serverTime,

@@ -225,7 +225,13 @@ describe('API', { skip }, () => {
     assert.ok(history.some((h: { equity: string }) => h.equity === '10000'));
     assert.ok(history.some((h: { equity: string | null }) => h.equity === null));
     assert.ok(history.some((h: { stale: boolean }) => h.stale));
-    assert.deepEqual(Object.keys(board.data).sort(), ['portfolios', 'sandbox', 'serverTime']);
+    assert.deepEqual(Object.keys(board.data).sort(), [
+      'chances',
+      'portfolios',
+      'sandbox',
+      'serverTime',
+    ]);
+    assert.equal(board.data.chances, null);
     for (const p of board.data.portfolios)
       assert.deepEqual(Object.keys(p).sort(), [
         'buyInNumber',

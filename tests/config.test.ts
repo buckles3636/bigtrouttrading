@@ -40,6 +40,7 @@ test('an unset or blank environment keeps the running competition unchanged', ()
       timezone: 'America/Chicago',
       start: '2026-09-29T17:00:00Z',
       end: '2026-12-29T18:00:00Z',
+      resultsUntil: '2026-12-29T18:00:00Z',
     });
     assert.deepEqual(config.terms, { stake: '100', rebuyBelow: '20' });
   }
@@ -51,6 +52,7 @@ test('impossible settings stop the server', () => {
     { TIMEZONE: 'Mars/Olympus' },
     { COMPETITION_END: '2026-01-01T00:00:00Z' },
     { COMPETITION_START: 'tomorrow' },
+    { COMPETITION_RESULTS_UNTIL: '2026-12-29T17:00:00Z' },
   ])
     assert.throws(() => loadConfig(env), JSON.stringify(env));
 });

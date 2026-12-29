@@ -752,6 +752,19 @@ describe('after the competition', { skip }, () => {
   before(async () => (stack = await startStack({ COMPETITION_END: end.toISOString() })));
   after(() => stack?.stop());
 
+  test('the board names the winner once nothing is outstanding', async () => {
+    const f = fixtures(stack);
+    const winner = await f.player('Winona Reel'),
+      other = await f.player('Lars Losing');
+    await f.add(winner.id, 90, cash('income', '500'));
+    // Past the few seconds the board is held in memory.
+    await new Promise((done) => setTimeout(done, 5500));
+    const { chances } = (await new Client(stack.origin).call('public-board')).data;
+    const chance = (id: string) => chances.players.find((p: any) => p.id === id).chance;
+    assert.deepEqual([chance(winner.id), chance(other.id), chances.open], [1, 0, []]);
+    await stack.db.query('DELETE FROM events WHERE user_id=ANY($1)', [[winner.id, other.id]]);
+  });
+
   test('the admin can still correct, the players cannot', async () => {
     const f = fixtures(stack),
       admin = await f.admin();

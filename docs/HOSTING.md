@@ -12,6 +12,7 @@ All settings live in `.env` (copied from [.env.example](../.env.example)):
 | `PORT`, `BIND_ADDRESS` | Port and network address (`127.0.0.1` behind a proxy, `0.0.0.0` on a LAN) | `8100`, `127.0.0.1` |
 | `REGISTRATION_PASSWORD` | Shared password players need to join | Generated |
 | `COMPETITION_START`, `COMPETITION_END` | Start and end times in UTC (`setup.sh` sets noon in `TIMEZONE`) | Generated |
+| `COMPETITION_RESULTS_UNTIL` | Kalshi bets that finish by this UTC time count at their result, not their price at the end. Say so in your own `RULES_FILE` | The end time |
 | `TIMEZONE` | Time zone for dates in rules, banners, and charts | `America/Chicago` |
 | `STAKE`, `REBUY_BELOW` | Starting dollars and automatic rebuy line (do not change `STAKE` after players join) | `100`, `20` |
 | `RULES_FILE` | Rules file shown to players and mounted read-only | `./docs/RULES.md` |
