@@ -11,7 +11,7 @@ import { isPlayer } from './ledger.ts';
 import { createMailer } from './mailer.ts';
 import { rebuildQueued } from './snapshots.ts';
 import { openPriceGroups, marketQuote, parallelLimit, sameQuote } from './pricing.ts';
-import { countsAtResult, loadContract, resultsClose } from './win-chances.ts';
+import { countsAtResult, loadInstrumentContract, resultsClose } from './win-chances.ts';
 async function tick() {
   await db.query('DELETE FROM sessions WHERE expires_at<now()');
   await db.query('DELETE FROM password_resets WHERE expires_at<now()');
@@ -31,7 +31,7 @@ async function tick() {
         if (
           ended &&
           (instrument.provider !== 'kalshi' ||
-            !countsAtResult(await loadContract(instrument.providerId)))
+            !countsAtResult(await loadInstrumentContract(instrument)))
         )
           return;
         const q = await marketQuote(instrument);

@@ -4,7 +4,7 @@ import type pg from 'pg';
 import { z } from 'zod';
 import { boardCache } from '../board.ts';
 import { config } from '../config.ts';
-import { events, quotes, transaction } from '../db.ts';
+import { db, events, quotes, transaction } from '../db.ts';
 import { checkInstrument, checkTrade, insertSnapshot, lockLedger, sameJson } from '../entries.ts';
 import { HttpError } from '../http-error.ts';
 import { calculate, eventSchema, isPlayer, type Entry } from '../ledger.ts';
@@ -96,7 +96,19 @@ export function tradeRoutes(app: FastifyInstance) {
     const { requestId, data } = newEntry.parse(req.body);
     if (data.type === 'initial')
       throw new HttpError(403, 'Starting capital is recorded during enrollment');
-    if (data.type === 'trade') await checkTrade(data);
+    if (data.type === 'trade') {
+      // Closing an already-held leg-based position (e.g. cashing out after one leg finishes)
+      // skips the live "no leg decided" check.
+      let knownInstrument = false;
+      if (data.instrument.legs?.length && Number(data.quantity) < 0) {
+        const own = await events(db, user.id);
+        const current = calculate(own, config.terms, await quotes(db));
+        knownInstrument = current.holdings.some(
+          (h) => h.instrument.id === data.instrument.id && Number(h.quantity) > 0,
+        );
+      }
+      await checkTrade(data, { knownInstrument });
+    }
 
     const id = await transaction((client) => publishEntry(client, user.id, requestId, data));
     boardCache.clear();

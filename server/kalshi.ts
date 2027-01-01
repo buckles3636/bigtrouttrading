@@ -1,3 +1,19 @@
+import type { KalshiLeg } from '../shared/instruments.ts';
+import { config } from './config.ts';
+
+const ENDED_STATUSES = new Set([
+  'closed',
+  'determined',
+  'disputed',
+  'amended',
+  'settled',
+  'finalized',
+]);
+
+export function kalshiMarketEnded(m: any) {
+  return ENDED_STATUSES.has(m?.status) || ['yes', 'no', 'scalar'].includes(String(m?.result ?? ''));
+}
+
 export function kalshiTicker(input: string) {
   return kalshiLink(input).ticker;
 }
@@ -43,7 +59,7 @@ function kalshiLink(input: string): { ticker: string; series?: string } {
 export async function resolveKalshi(input: string, request: typeof fetch = fetch) {
   const { ticker, series } = kalshiLink(input);
   async function get(path: string) {
-    const r = await request('https://external-api.kalshi.com/trade-api/v2/' + path, {
+    const r = await request(`${config.kalshiApiUrl}/${path}`, {
       signal: AbortSignal.timeout(10000),
       redirect: 'error',
     });
@@ -106,4 +122,62 @@ export async function resolveKalshi(input: string, request: typeof fetch = fetch
     markets: choices,
     selected: direct?.market?.ticker ? String(direct.market.ticker).toUpperCase() : null,
   };
+}
+
+/** Verifies every leg (and tie contract) exists on Kalshi, is undecided, and ties belong to the line. */
+export async function validateKalshiLegs(
+  legs: readonly KalshiLeg[],
+  request: typeof fetch = fetch,
+) {
+  if (legs.length === 1 && !legs[0].tie)
+    throw new Error('A single-leg instrument requires a tie contract');
+  if (legs.length < 1 || legs.length > 20)
+    throw new Error('Parlays must have between 2 and 20 legs');
+  const tickers = [
+    ...new Set(legs.flatMap((l) => (l.tie ? [l.ticker, l.tie.ticker] : [l.ticker]))),
+  ];
+  const fetched = new Map<string, any>();
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(4, tickers.length) }, async () => {
+      while (next < tickers.length) {
+        const ticker = tickers[next++];
+        const r = await request(`${config.kalshiApiUrl}/markets/${encodeURIComponent(ticker)}`, {
+          signal: AbortSignal.timeout(10000),
+          redirect: 'error',
+        });
+        if (r.status === 404) throw new Error(`Kalshi contract not found: ${ticker}`);
+        if (!r.ok) throw new Error('Could not verify contracts on Kalshi. Try again shortly.');
+        const body = (await r.json()) as any;
+        if (!body?.market?.ticker) throw new Error(`Kalshi contract not found: ${ticker}`);
+        fetched.set(ticker, body.market);
+      }
+    }),
+  );
+  for (const leg of legs) {
+    const main = fetched.get(leg.ticker);
+    if (!main) throw new Error(`Kalshi contract not found: ${leg.ticker}`);
+    if (kalshiMarketEnded(main))
+      throw new Error(`Contract ${leg.ticker} is already closed or decided`);
+    if (leg.tie) {
+      const tie = fetched.get(leg.tie.ticker);
+      if (!tie) throw new Error(`Kalshi tie contract not found: ${leg.tie.ticker}`);
+      if (kalshiMarketEnded(tie))
+        throw new Error(`Tie contract ${leg.tie.ticker} is already closed or decided`);
+      if (main.event_ticker && tie.event_ticker && main.event_ticker !== tie.event_ticker)
+        throw new Error('Tie contract must belong to the same Kalshi event as the main contract');
+      if (JSON.stringify(main.custom_strike ?? null) !== JSON.stringify(tie.custom_strike ?? null))
+        throw new Error('Tie contract must cover the same team or player as the main contract');
+      if (typeof main.floor_strike !== 'number' || typeof tie.floor_strike !== 'number')
+        throw new Error('Tie contract only applies to line markets with a numeric threshold');
+      const diff =
+        leg.outcome === 'yes'
+          ? main.floor_strike - tie.floor_strike
+          : tie.floor_strike - main.floor_strike;
+      if (Math.abs(diff - 1) > 1e-9)
+        throw new Error(
+          'Tie contract must sit one point beside the main line in the bet direction',
+        );
+    }
+  }
 }

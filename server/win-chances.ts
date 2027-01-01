@@ -6,16 +6,21 @@ import type { Instrument } from './ledger.ts';
 import { parallelLimit } from './pricing.ts';
 import type { WinChances } from '../shared/competition.ts';
 
-const API = 'https://external-api.kalshi.com/trade-api/v2/',
-  REFRESH = 60000,
+const REFRESH = 60000,
   // A game that finishes in time can still take a while to be settled.
   GRACE = 3 * 3600000,
   EXACT_LIMIT = 20000;
 
 /** One market a contract depends on. `chance` is that of the market's YES side. */
-export type Leg = { market: string; event: string; side: 'yes' | 'no'; chance: number };
+export type Leg = {
+  market: string;
+  event: string;
+  side: 'yes' | 'no';
+  chance: number;
+  tie?: { market: string; event: string; side: 'yes' | 'no'; chance: number };
+};
 /** `paid` is what a YES contract pays once that is known. */
-export type Contract = { endsAt: number; legs: Leg[]; paid: number | null };
+export type Contract = { endsAt: number; legs: Leg[]; paid: number | null; stakeBack?: number };
 type Schedule = { end: string; resultsUntil: string };
 
 /** The moment after which nothing more is priced or settled. */
@@ -36,7 +41,10 @@ export function marketChance(m: any): number {
 }
 
 async function get(path: string, request: typeof fetch) {
-  const r = await request(API + path, { signal: AbortSignal.timeout(10000), redirect: 'error' });
+  const r = await request(`${config.kalshiApiUrl}/${path}`, {
+    signal: AbortSignal.timeout(10000),
+    redirect: 'error',
+  });
   if (!r.ok) throw new Error(`Kalshi HTTP ${r.status}`);
   return r.json() as Promise<any>;
 }
@@ -70,6 +78,49 @@ export async function loadContract(
     paid: fair ?? (m.result === 'yes' ? 1 : m.result === 'no' ? 0 : null),
   };
 }
+/** Loads either a single Kalshi ticker or a leg-based parlay/whole-line instrument. */
+export async function loadInstrumentContract(
+  instrument: Instrument,
+  request: typeof fetch = fetch,
+): Promise<Contract> {
+  if (!instrument.legs?.length) return loadContract(instrument.providerId, request);
+  const market = async (id: string) =>
+    (await get('markets/' + encodeURIComponent(id), request)).market;
+  const fetched = new Map<string, any>();
+  const tickers = [
+    ...new Set(instrument.legs.flatMap((l) => (l.tie ? [l.ticker, l.tie.ticker] : [l.ticker]))),
+  ];
+  await Promise.all(
+    tickers.map(async (t) => {
+      fetched.set(t, await market(t));
+    }),
+  );
+  const legs: Leg[] = instrument.legs.map((l) => {
+    const m = fetched.get(l.ticker);
+    const t = l.tie ? fetched.get(l.tie.ticker) : undefined;
+    return {
+      market: m.ticker,
+      event: m.event_ticker,
+      side: l.outcome,
+      chance: marketChance(m),
+      ...(t && l.tie
+        ? {
+            tie: {
+              market: t.ticker,
+              event: t.event_ticker,
+              side: l.tie.outcome,
+              chance: marketChance(t),
+            },
+          }
+        : {}),
+    };
+  });
+  const endsAt = Math.max(
+    ...[...fetched.values()].map((m) => Date.parse(m.expected_expiration_time)),
+  );
+  const stakeBack = instrument.stakeBack ? Number(instrument.stakeBack) : undefined;
+  return { endsAt, legs, paid: null, ...(stakeBack !== undefined ? { stakeBack } : {}) };
+}
 /** Whether a bet counts at its result instead of its price at the end. */
 export const countsAtResult = (contract: Contract, schedule: Schedule = config.schedule) =>
   Date.parse(schedule.resultsUntil) > Date.parse(schedule.end) &&
@@ -82,16 +133,66 @@ type Results = Map<string, boolean>;
 /** The possible results per event, assuming separate events do not affect each other. */
 function resultGroups(contenders: Contender[], exclusive: (event: string) => boolean) {
   const events = new Map<string, Map<string, number>>();
+  const tieNeighbors = new Map<string, Set<string>>();
+  const addMarket = (event: string, market: string, chance: number) => {
+    const markets = events.get(event) ?? new Map<string, number>();
+    events.set(event, markets.set(market, chance));
+  };
+  const link = (a: string, b: string) => {
+    (tieNeighbors.get(a) ?? tieNeighbors.set(a, new Set()).get(a)!).add(b);
+    (tieNeighbors.get(b) ?? tieNeighbors.set(b, new Set()).get(b)!).add(a);
+  };
   for (const { bets } of contenders)
     for (const { contract } of bets)
       if (contract.paid === null)
         for (const leg of contract.legs) {
-          const markets = events.get(leg.event) ?? new Map<string, number>();
-          events.set(leg.event, markets.set(leg.market, leg.chance));
+          addMarket(leg.event, leg.market, leg.chance);
+          if (leg.tie) {
+            addMarket(leg.tie.event, leg.tie.market, leg.tie.chance);
+            link(leg.market, leg.tie.market);
+          }
         }
   const groups: { chance: number; wins: [string, boolean][] }[][] = [];
+  const handled = new Set<string>();
+  // Markets coupled by whole-number tie lines form a monotonic chain: higher chance implies lower chance.
+  for (const [start] of tieNeighbors) {
+    if (handled.has(start)) continue;
+    const component: string[] = [];
+    const queue = [start];
+    handled.add(start);
+    while (queue.length) {
+      const m = queue.shift()!;
+      component.push(m);
+      for (const next of tieNeighbors.get(m) ?? [])
+        if (!handled.has(next)) {
+          handled.add(next);
+          queue.push(next);
+        }
+    }
+    const chanceOf = (m: string) => {
+      for (const markets of events.values()) if (markets.has(m)) return markets.get(m)!;
+      return 0.5;
+    };
+    const ordered = component
+      .map((m): [string, number] => [m, chanceOf(m)])
+      .sort((a, b) => b[1] - a[1]);
+    const outcomes: { chance: number; wins: [string, boolean][] }[] = [];
+    outcomes.push({
+      chance: Math.max(0, 1 - ordered[0][1]),
+      wins: ordered.map(([m]) => [m, false]),
+    });
+    for (let i = 0; i < ordered.length; i++) {
+      const nextChance = i + 1 < ordered.length ? ordered[i + 1][1] : 0;
+      outcomes.push({
+        chance: Math.max(0, ordered[i][1] - nextChance),
+        wins: ordered.map(([m], idx) => [m, idx <= i]),
+      });
+    }
+    groups.push(outcomes);
+  }
   for (const [event, markets] of events) {
-    const list = [...markets];
+    const list = [...markets].filter(([m]) => !handled.has(m));
+    if (!list.length) continue;
     if (list.length > 1 && exclusive(event)) {
       // At most one of these can happen.
       const total = Math.max(
@@ -117,6 +218,31 @@ function resultGroups(contenders: Contender[], exclusive: (event: string) => boo
   return groups.map((g) => g.filter((o) => o.chance > 1e-9));
 }
 
+function betPayout(contract: Contract, no: boolean, results: Results): number {
+  if (contract.paid !== null) return no ? 1 - contract.paid : contract.paid;
+  const singleTie = contract.legs.length === 1 ? contract.legs[0].tie : undefined;
+  if (singleTie && contract.stakeBack !== undefined) {
+    const leg = contract.legs[0];
+    const mainWon = results.get(leg.market) === (leg.side === 'yes');
+    if (mainWon) return 1;
+    const tieWon = results.get(singleTie.market) === (singleTie.side === 'yes');
+    return tieWon ? contract.stakeBack : 0;
+  }
+  let payout = 1;
+  for (const l of contract.legs) {
+    const mainWon = results.get(l.market) === (l.side === 'yes');
+    if (mainWon) continue;
+    if (l.tie && results.get(l.tie.market) === (l.tie.side === 'yes')) {
+      // A pushed leg drops out of a parlay, scaling payout by that leg's implied chance.
+      payout *= l.side === 'yes' ? l.chance : 1 - l.chance;
+      continue;
+    }
+    payout = 0;
+    break;
+  }
+  return no ? 1 - payout : payout;
+}
+
 /** Chance of the highest profit for each contender; a tie is shared. */
 export function winChances(
   contenders: Contender[],
@@ -127,12 +253,10 @@ export function winChances(
   const groups = resultGroups(contenders, exclusive);
   const score = (results: Results, weight: number) => {
     const profits = contenders.map((c) =>
-      c.bets.reduce((sum, { quantity, no, contract }) => {
-        const yes =
-          contract.paid ??
-          (contract.legs.every((l) => results.get(l.market) === (l.side === 'yes')) ? 1 : 0);
-        return sum + quantity * (no ? 1 - yes : yes);
-      }, c.settledProfit),
+      c.bets.reduce(
+        (sum, { quantity, no, contract }) => sum + quantity * betPayout(contract, no, results),
+        c.settledProfit,
+      ),
     );
     const best = Math.max(...profits),
       first = contenders.filter((_, i) => best - profits[i] < 0.005);
@@ -174,15 +298,14 @@ const contracts = new Map<string, Contract>(),
 let refreshedAt = 0,
   running: Promise<void> | null = null;
 
-const openTickers = (portfolios: Portfolio[]) => [
-  ...new Set(
-    portfolios.flatMap((p) =>
-      p.holdings.flatMap((h) =>
-        h.instrument.provider === 'kalshi' ? [h.instrument.providerId] : [],
-      ),
-    ),
-  ),
-];
+const openInstruments = (portfolios: Portfolio[]) => {
+  const map = new Map<string, Instrument>();
+  for (const p of portfolios)
+    for (const h of p.holdings)
+      if (h.instrument.provider === 'kalshi' && !map.has(h.instrument.providerId))
+        map.set(h.instrument.providerId, h.instrument);
+  return [...map.values()];
+};
 /** Runs in the background, like the bet names: a page never waits for Kalshi. */
 export function refreshContracts(
   portfolios: Portfolio[],
@@ -190,22 +313,25 @@ export function refreshContracts(
   now = Date.now(),
 ) {
   if (running) return running;
-  const tickers = openTickers(portfolios);
-  if (now - refreshedAt < REFRESH && tickers.every((t) => contracts.has(t)))
+  const instruments = openInstruments(portfolios);
+  if (now - refreshedAt < REFRESH && instruments.every((i) => contracts.has(i.providerId)))
     return Promise.resolve();
   if (now - refreshedAt < 5000) return Promise.resolve();
   refreshedAt = now;
-  running = parallelLimit(tickers, 3, async (ticker) => {
+  running = parallelLimit(instruments, 3, async (instrument) => {
     try {
-      const contract = await loadContract(ticker, request);
-      for (const event of new Set(contract.legs.map((l) => l.event)))
+      const contract = await loadInstrumentContract(instrument, request);
+      const eventIds = new Set(
+        contract.legs.flatMap((l) => (l.tie ? [l.event, l.tie.event] : [l.event])),
+      );
+      for (const event of eventIds)
         if (!exclusiveEvents.has(event)) {
           const found = await get('events/' + encodeURIComponent(event), request);
           exclusiveEvents.set(event, found.event?.mutually_exclusive === true);
         }
-      contracts.set(ticker, contract);
+      contracts.set(instrument.providerId, contract);
     } catch (e) {
-      console.error('Result lookup failed', ticker, (e as Error).message);
+      console.error('Result lookup failed', instrument.providerId, (e as Error).message);
     }
   }).finally(() => {
     running = null;
@@ -221,7 +347,7 @@ export function publicChances(
 ): WinChances | null {
   if (now < Date.parse(schedule.end)) return null;
   const waiting = now < resultsClose(schedule);
-  if (waiting && openTickers(portfolios).some((t) => !contracts.has(t))) return null;
+  if (waiting && openInstruments(portfolios).some((i) => !contracts.has(i.providerId))) return null;
   if (portfolios.some((p) => p.profit === null)) return null;
   const open: WinChances['open'] = [];
   const contenders = portfolios.map((p): Contender => {

@@ -133,8 +133,8 @@ const sideOf = (label: string, outcome?: string) =>
 /** The instruments an entry can be moved to: known ones of its kind, and the other side of its contract. */
 function choices(own: Named, known: Named[]) {
   const found = new Map([[own.instrument.id, own]]);
-  const { id, outcome, kind } = own.instrument;
-  if (outcome && id.endsWith(':' + outcome)) {
+  const { id, outcome, kind, legs } = own.instrument;
+  if (!legs?.length && outcome && id.endsWith(':' + outcome)) {
     const other = outcome === 'yes' ? 'no' : 'yes';
     const instrument = {
       ...own.instrument,

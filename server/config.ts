@@ -74,6 +74,13 @@ const schema = z.object({
   ALPACA_SECRET: text(''),
   ALPACA_STOCK_FEED: optional(z.enum(['iex', 'sip']).default('iex')),
   ALPACA_OPTION_FEED: optional(z.enum(['indicative', 'opra']).default('indicative')),
+  KALSHI_API_URL: optional(
+    z
+      .string()
+      .url()
+      .refine((v) => ['https:', 'http:'].includes(new URL(v).protocol), 'Use an http(s) URL')
+      .default('https://external-api.kalshi.com/trade-api/v2'),
+  ),
   MAIL_CONFIGURED: text('false'),
   SMTP_URL: optional(
     z
@@ -130,6 +137,7 @@ export function loadConfig(source: NodeJS.ProcessEnv) {
       stockFeed: env.ALPACA_STOCK_FEED,
       optionFeed: env.ALPACA_OPTION_FEED,
     },
+    kalshiApiUrl: env.KALSHI_API_URL.replace(/\/+$/, ''),
     /** Address of the site itself, ending in a slash. */
     siteUrl: new URL(sandbox ? '/dev/' : '/', env.APP_ORIGIN).href,
     // Only the worker holds the mail account; the web server is just told that there is one.

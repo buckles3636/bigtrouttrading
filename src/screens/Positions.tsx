@@ -46,7 +46,11 @@ export function Positions({
                   <td>
                     {h.instrument.label}
                     <small>
-                      {h.instrument.kind}
+                      {h.instrument.legs?.length > 1
+                        ? `parlay · ${h.instrument.legs.length} legs`
+                        : h.instrument.legs?.length === 1
+                          ? 'whole-number line · tie returns stake'
+                          : h.instrument.kind}
                       {h.instrument.kind === 'perp' ? ' · Value = unrealized P&L' : ''}
                     </small>
                     <button className="secondary sell-position" onClick={() => onClosePosition(h)}>

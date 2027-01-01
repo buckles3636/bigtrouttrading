@@ -1,8 +1,8 @@
+import { config } from './config.ts';
 import type { Event, Instrument } from './ledger.ts';
 // Readable names for Kalshi contracts, applied only to what the site displays. Recorded trades keep their ticker.
 // Names don't change once a market exists, so they are held in memory and re-read after a restart.
-const API = 'https://external-api.kalshi.com/trade-api/v2/',
-  RETRY = 5 * 60000,
+const RETRY = 5 * 60000,
   LIMIT = 2000;
 type Name = { bet: string; event: string };
 const names = new Map<string, Name>(),
@@ -29,41 +29,61 @@ export function describeBet(market: any, event: any): Name | null {
     };
   return { bet: title.replace(/^will\b/i, 'Will'), event: clean(event?.title) };
 }
-export function betLabel(i: Pick<Instrument, 'provider' | 'providerId' | 'outcome' | 'label'>) {
-  const n = i.provider === 'kalshi' ? names.get(i.providerId) : undefined;
+export function betLabel(
+  i: Pick<Instrument, 'provider' | 'providerId' | 'outcome' | 'label' | 'legs'>,
+) {
+  if (i.provider !== 'kalshi') return i.label;
+  if (i.legs?.length) {
+    // Keep readable recorded labels when every leg already carries its own bet text.
+    if (i.legs.every((l) => l.bet) && !/^LEGS-[a-f0-9]+$/i.test(i.label)) return i.label;
+    const parts = i.legs.map((l) => {
+      if (l.bet) return l.bet;
+      const n = names.get(l.ticker);
+      if (!n) return l.outcome === 'no' ? `NOT ${l.ticker}` : l.ticker;
+      return `${l.outcome === 'no' ? 'NOT ' : ''}${n.bet}`;
+    });
+    const raw = parts.length === 1 ? parts[0] : `Parlay: ${parts.join(' + ')}`;
+    return raw.length > 200 ? raw.slice(0, 197) + '...' : raw;
+  }
+  const n = names.get(i.providerId);
   if (!n) return i.label;
   return `${i.outcome === 'no' ? 'NO: ' : ''}${n.bet}${n.event && n.event !== n.bet ? ` (${n.event})` : ''}`;
 }
 export function withBetNames<T extends Event>(events: T[]): T[] {
-  return events.map((e) =>
-    e.data.type === 'trade' && names.has(e.data.instrument.providerId)
+  return events.map((e) => {
+    if (e.data.type !== 'trade' || e.data.instrument.provider !== 'kalshi') return e;
+    const next = betLabel(e.data.instrument);
+    return next !== e.data.instrument.label
       ? {
           ...e,
           data: {
             ...e.data,
-            instrument: { ...e.data.instrument, label: betLabel(e.data.instrument) },
+            instrument: { ...e.data.instrument, label: next },
           },
         }
-      : e,
-  );
+      : e;
+  });
 }
 // Runs in the background: pages show the ticker until a name arrives and never wait for Kalshi.
 export function loadBetNames(events: Event[], request: typeof fetch = fetch, now = Date.now()) {
   if (running) return running;
   const wanted = [
     ...new Set(
-      events.flatMap((e) =>
-        e.data.type === 'trade' && e.data.instrument.provider === 'kalshi'
-          ? [e.data.instrument.providerId]
-          : [],
-      ),
+      events.flatMap((e) => {
+        if (e.data.type !== 'trade' || e.data.instrument.provider !== 'kalshi') return [];
+        if (e.data.instrument.legs?.length) return e.data.instrument.legs.map((l) => l.ticker);
+        return [e.data.instrument.providerId];
+      }),
     ),
   ]
     .filter((t) => !names.has(t) && (retryAt.get(t) ?? 0) <= now)
     .slice(0, LIMIT - names.size);
   if (!wanted.length) return Promise.resolve();
   const get = async (path: string) => {
-    const r = await request(API + path, { signal: AbortSignal.timeout(10000), redirect: 'error' });
+    const r = await request(`${config.kalshiApiUrl}/${path}`, {
+      signal: AbortSignal.timeout(10000),
+      redirect: 'error',
+    });
     if (r.status === 404) return null;
     if (!r.ok) throw new Error(`Kalshi HTTP ${r.status}`);
     return r.json() as Promise<any>;

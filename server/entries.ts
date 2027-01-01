@@ -4,6 +4,7 @@ import type pg from 'pg';
 import { futuresProduct } from './coinbase-futures.ts';
 import { config } from './config.ts';
 import { HttpError } from './http-error.ts';
+import { validateKalshiLegs } from './kalshi.ts';
 import { instrumentKey, type calculate, type Entry, type Event } from './ledger.ts';
 
 export type Trade = Extract<Entry, { type: 'trade' }>;
@@ -23,14 +24,33 @@ export function checkTime(value: string) {
   if (at > Date.now() + 60000) throw new HttpError(400, 'Execution time cannot be in the future');
 }
 
-/** Checks that need no database: competition window, price bounds and futures contract details. */
-export async function checkTrade(trade: Trade, { knownInstrument = false } = {}) {
+/** Checks that need no database: competition window, price bounds, Kalshi legs, and futures contract details. */
+export async function checkTrade(
+  trade: Trade,
+  {
+    knownInstrument = false,
+    kalshiRequest = fetch,
+  }: { knownInstrument?: boolean; kalshiRequest?: typeof fetch } = {},
+) {
   checkTime(trade.executedAt);
   if (trade.instrument.kind === 'prediction' && Number(trade.price) > 1)
     throw new HttpError(
       400,
       'Prediction contracts cost at most $1. Enter the price in dollars, e.g. 0.54 for 54¢.',
     );
+  if (trade.instrument.provider === 'kalshi' && trade.instrument.legs?.length && !knownInstrument) {
+    if (
+      trade.instrument.legs.length === 1 &&
+      new Decimal(trade.quantity).gt(0) &&
+      (!trade.instrument.stakeBack || !new Decimal(trade.instrument.stakeBack).eq(trade.price))
+    )
+      throw new HttpError(400, 'Whole-number line stakeBack must match the entry price');
+    try {
+      await validateKalshiLegs(trade.instrument.legs, kalshiRequest);
+    } catch (error) {
+      throw new HttpError(400, (error as Error).message);
+    }
+  }
   // An expired contract is no longer listed, but its details were checked when it was first used.
   if (trade.instrument.kind !== 'perp' || knownInstrument) return;
   try {

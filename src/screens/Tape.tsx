@@ -57,6 +57,22 @@ function EventRow({ e, view, myId, nameOf, busy, onDelete }: TapeProps & { e: an
       <div>
         <PlayerLink id={e.userId} name={nameOf(e.userId)} />
         <p>{entryText(data)}</p>
+        {isTrade && data.bet && (
+          <small>
+            Bet: {data.bet} · follows: {data.instrument.label}
+          </small>
+        )}
+        {isTrade && data.instrument.legs?.length > 1 && (
+          <small>
+            Parlay ({data.instrument.legs.length} legs):{' '}
+            {data.instrument.legs
+              .map((l: any) => l.bet || `${l.outcome.toUpperCase()} ${l.ticker}`)
+              .join(' + ')}
+          </small>
+        )}
+        {isTrade && data.instrument.legs?.length === 1 && data.instrument.legs[0].tie && (
+          <small>Whole-number line · tie returns stake</small>
+        )}
         {isTrade && !e.voidedAt && (
           <TradeValueLine value={view.tapeValues?.[e.id]} quantity={data.quantity} />
         )}
