@@ -1428,6 +1428,7 @@ async function fetchJsonResult(
   signal?: AbortSignal,
 ): Promise<FetchResult> {
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (signal?.aborted) return { ok: false, status: 0, notFound: false };
     try {
       const sig = signal
         ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])

@@ -164,6 +164,7 @@ Rules:
   - spread: keep sign on line (e.g. Jaguars -6.5 -> pickedTeamOrPlayer: "Jaguars", line: -6.5; Commanders +3 -> pickedTeamOrPlayer: "Commanders", line: 3).
   - total / team_total / player_stat: set overUnder ("over" or "under") and positive line. For milestone props like "25+ Points" or "2+ TDs" (meaning at least N, no push), set overUnder: "over" and line: N - 0.5 (e.g. 25+ -> 24.5). For "Over 25" (push at 25), keep line: 25.
   - period: null or "full_game" for full game; use "1H", "2H", "1Q", "2Q", "3Q", "4Q", "1P", "2P", "3P", "1st_5" when a specific period is shown.
+  - For college sports (NCAAMB, NCAAWB, NCAAF), put only the school name without its mascot/nickname in teamsOrPlayer and pickedTeamOrPlayer (e.g. "Duke" instead of "Duke Blue Devils", "North Carolina" instead of "North Carolina Tar Heels", "Michigan State" instead of "Michigan State Spartans").
   - For parlays / SGPs: set type: "parlay", fill stake/odds/payout/toWin on the parent trade, and put each leg in legs[]. Include BOTH teams of the matchup, league, and eventDate on every leg (even in Same-Game Parlays where the game header appears once at the top).
 - For options: set symbol to underlying stock ticker (e.g. "AAPL"), optionExpiry to YYYY-MM-DD, optionStrike to strike number, optionType to "call" or "put", quantity to number of contracts, price to per-share option premium in dollars.
 - For crypto: set symbol to base coin ticker (e.g. "BTC", "ETH", "SOL").

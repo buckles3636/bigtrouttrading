@@ -1931,7 +1931,7 @@ test('futures AI picks reject wrong month, shorthand number mismatch, and missin
   );
   assert.equal(wrongMonth.matchQuality, 'none');
 
-  // Right month, option, year, number -> exact.
+  // Right month, option, year -> 'check' (AI picks on futures/economics always require user confirmation).
   const rightMonth = await matchKalshiLeg(
     baseLeg({
       market: 'economics',
@@ -1941,8 +1941,29 @@ test('futures AI picks reject wrong month, shorthand number mismatch, and missin
     }),
     mkAiWorld(fedEvents, fedMarkets, { ticker: 'KXFEDDECISION-27JAN-H25', outcome: 'yes' }),
   );
-  assert.equal(rightMonth.matchQuality, 'exact');
+  assert.equal(rightMonth.matchQuality, 'check');
   assert.equal(rightMonth.ticker, 'KXFEDDECISION-27JAN-H25');
+
+  // Same event, neighbouring option ("Hike 25bps" vs AI picking "Hike >25bps") -> never exact!
+  const fedNeighbor = await matchKalshiLeg(
+    baseLeg({
+      market: 'economics',
+      side: 'yes',
+      pickedTeamOrPlayer: 'Hike 25bps',
+      exactWording: 'Fed decision in Mar 2027? — Hike 25bps',
+    }),
+    mkAiWorld(
+      { KXFEDDECISION: [['KXFEDDECISION-27MAR', 'Fed decision in Mar 2027?', '']] },
+      {
+        'KXFEDDECISION-27MAR': [
+          mkMkt('KXFEDDECISION-27MAR', 'H25', 'Hike 25bps', null),
+          mkMkt('KXFEDDECISION-27MAR', 'H26', 'Hike >25bps', null),
+        ],
+      },
+      { ticker: 'KXFEDDECISION-27MAR-H26', outcome: 'yes' },
+    ),
+  );
+  assert.equal(fedNeighbor.matchQuality, 'check');
 
   // $100k shorthand vs 150000 -> never exact.
   const btc = await matchKalshiLeg(
@@ -2241,4 +2262,378 @@ test('normalizeLeague accepts qualified pro league names while keeping women/col
   assert.equal(normalizeLeague('PWHL'), null);
   assert.equal(normalizeLeague('NCAA Hockey'), null);
   assert.equal(normalizeLeague('College Baseball'), null);
+});
+
+test('side + wording decision table covers total, team_total, player_stat, spread, sportsbook side-strip, ambiguous closest legs, and deadline aborts', async () => {
+  const G = '27JAN10WASJAC';
+  const WJ = `KXNFLSPREAD-${G}`;
+  const TT = `KXNFLTOTAL-${G}`;
+  const TM = `KXNFLTEAMTOTAL-${G}`;
+  const RY = `KXNFLRSHYDS-${G}`;
+  const games = {
+    KXNFLGAME: [['KXNFLGAME-' + G, 'Washington vs Jacksonville', '']],
+  };
+  const evs = {
+    [WJ]: [
+      mkMkt(WJ, 'JAC4', 'Jacksonville wins by over 3.5 points?', 3.5, {
+        football_team: 'Jacksonville',
+      }),
+      mkMkt(WJ, 'WAS4', 'Washington wins by over 3.5 points?', 3.5, {
+        football_team: 'Washington',
+      }),
+    ],
+    [TT]: [mkMkt(TT, '45', 'Over 44.5 points scored?', 44.5)],
+    [TM]: [
+      mkMkt(TM, 'JAC21', 'Jacksonville over 20.5 points scored', 20.5, {
+        football_team: 'Jacksonville',
+      }),
+    ],
+    [RY]: [mkMkt(RY, 'X60', 'Sam Example: 60+ rushing yards', 59.5, { player: 'Sam Example' })],
+  };
+  const deps = mkAiWorld(games, evs, null);
+  const b = {
+    league: 'NFL',
+    teamsOrPlayer: ['Washington', 'Jacksonville'],
+    eventDate: '2027-01-10',
+  };
+
+  // Every row of the decision table for total, team_total, player_stat, and spread:
+  // 1) over + yes -> YES; over + no -> NO
+  for (const [label, leg, wantTicker] of [
+    [
+      'total over',
+      {
+        ...b,
+        market: 'total',
+        line: 44.5,
+        overUnder: 'over',
+        exactWording: 'Over 44.5 points scored?',
+      },
+      `${TT}-45`,
+    ],
+    [
+      'team_total over',
+      {
+        ...b,
+        market: 'team_total',
+        pickedTeamOrPlayer: 'Jaguars',
+        line: 20.5,
+        overUnder: 'over',
+        exactWording: 'Jaguars over 20.5 points',
+      },
+      `${TM}-JAC21`,
+    ],
+    [
+      'player_stat over',
+      {
+        ...b,
+        market: 'player_stat',
+        stat: 'rushing yards',
+        pickedTeamOrPlayer: 'Sam Example',
+        line: 59.5,
+        overUnder: 'over',
+        exactWording: 'Sam Example over 59.5 rushing yards',
+      },
+      `${RY}-X60`,
+    ],
+  ] as const) {
+    const yesRes = await matchKalshiLeg(baseLeg({ ...leg, side: 'yes' }), deps);
+    assert.equal(yesRes.matchQuality, 'exact', `${label} yes`);
+    assert.equal(`${yesRes.ticker}:${yesRes.outcome}`, `${wantTicker}:yes`);
+    const noRes = await matchKalshiLeg(baseLeg({ ...leg, side: 'no' }), deps);
+    assert.equal(noRes.matchQuality, 'exact', `${label} no`);
+    assert.equal(`${noRes.ticker}:${noRes.outcome}`, `${wantTicker}:no`);
+  }
+
+  // 2) under + yes -> NO; under + no -> 'check'
+  for (const [label, leg, wantTicker] of [
+    [
+      'total under',
+      { ...b, market: 'total', line: 44.5, overUnder: 'under', exactWording: 'Under 44.5 points' },
+      `${TT}-45`,
+    ],
+    [
+      'team_total under',
+      {
+        ...b,
+        market: 'team_total',
+        pickedTeamOrPlayer: 'Jaguars',
+        line: 20.5,
+        overUnder: 'under',
+        exactWording: 'Jaguars under 20.5 points',
+      },
+      `${TM}-JAC21`,
+    ],
+    [
+      'player_stat under',
+      {
+        ...b,
+        market: 'player_stat',
+        stat: 'rushing yards',
+        pickedTeamOrPlayer: 'Sam Example',
+        line: 59.5,
+        overUnder: 'under',
+        exactWording: 'Sam Example under 59.5 rushing yards',
+      },
+      `${RY}-X60`,
+    ],
+  ] as const) {
+    const yesRes = await matchKalshiLeg(baseLeg({ ...leg, side: 'yes' }), deps);
+    assert.equal(yesRes.matchQuality, 'exact', `${label} yes`);
+    assert.equal(`${yesRes.ticker}:${yesRes.outcome}`, `${wantTicker}:no`);
+    const noRes = await matchKalshiLeg(baseLeg({ ...leg, side: 'no' }), deps);
+    assert.equal(noRes.matchQuality, 'check', `${label} no must be check`);
+  }
+
+  // 3) spread with "wins by" -> named team, outcome = side, sign ignored
+  const spWinsByNo = await matchKalshiLeg(
+    baseLeg({
+      ...b,
+      market: 'spread',
+      pickedTeamOrPlayer: 'Jacksonville',
+      line: -3.5,
+      side: 'no',
+      exactWording: 'Jacksonville wins by over 3.5 points?',
+    }),
+    deps,
+  );
+  assert.equal(spWinsByNo.matchQuality, 'exact');
+  assert.equal(`${spWinsByNo.ticker}:${spWinsByNo.outcome}`, `${WJ}-JAC4:no`);
+
+  // 4) spread with +N or -N, no "wins by": side yes -> sportsbook rules; side no -> 'check'
+  const spPlusYes = await matchKalshiLeg(
+    baseLeg({
+      ...b,
+      market: 'spread',
+      pickedTeamOrPlayer: 'Jaguars',
+      line: 3.5,
+      side: 'yes',
+      exactWording: 'Jaguars +3.5',
+    }),
+    deps,
+  );
+  assert.equal(spPlusYes.matchQuality, 'exact');
+  assert.equal(`${spPlusYes.ticker}:${spPlusYes.outcome}`, `${WJ}-WAS4:no`);
+
+  const spMinusYes = await matchKalshiLeg(
+    baseLeg({
+      ...b,
+      market: 'spread',
+      pickedTeamOrPlayer: 'Jaguars',
+      line: -3.5,
+      side: 'yes',
+      exactWording: 'Jaguars -3.5',
+    }),
+    deps,
+  );
+  assert.equal(spMinusYes.matchQuality, 'exact');
+  assert.equal(`${spMinusYes.ticker}:${spMinusYes.outcome}`, `${WJ}-JAC4:yes`);
+
+  const spPlusNo = await matchKalshiLeg(
+    baseLeg({
+      ...b,
+      market: 'spread',
+      pickedTeamOrPlayer: 'Jaguars',
+      line: 3.5,
+      side: 'no',
+      exactWording: 'Jaguars +3.5',
+    }),
+    deps,
+  );
+  assert.equal(spPlusNo.matchQuality, 'check');
+
+  const spMinusNo = await matchKalshiLeg(
+    baseLeg({
+      ...b,
+      market: 'spread',
+      pickedTeamOrPlayer: 'Jaguars',
+      line: -3.5,
+      side: 'no',
+      exactWording: 'Jaguars -3.5',
+    }),
+    deps,
+  );
+  assert.equal(spMinusNo.matchQuality, 'check');
+
+  // 5) Anything else with a side and a line -> 'check'
+  const unclearTotal = await matchKalshiLeg(
+    baseLeg({
+      ...b,
+      market: 'total',
+      line: 44.5,
+      overUnder: null,
+      side: 'yes',
+      exactWording: 'Total 44.5 points',
+    }),
+    deps,
+  );
+  assert.equal(unclearTotal.matchQuality, 'check');
+
+  const unclearSpread = await matchKalshiLeg(
+    baseLeg({
+      ...b,
+      market: 'spread',
+      pickedTeamOrPlayer: 'Jaguars',
+      line: 3.5,
+      side: 'yes',
+      exactWording: 'Jaguars spread 3.5',
+    }),
+    deps,
+  );
+  assert.equal(unclearSpread.matchQuality, 'check');
+
+  // 6) Sportsbook trades strip side in buildReviewCards; Kalshi parlays keep side per leg.
+  const dkCards = await buildReviewCards(
+    [
+      {
+        ...baseLeg({
+          ...b,
+          market: 'spread',
+          pickedTeamOrPlayer: 'Jaguars',
+          line: 3.5,
+          side: 'yes',
+          exactWording: 'Jaguars +3.5',
+        }),
+        app: 'DraftKings',
+        action: 'buy',
+        type: 'sports_bet',
+        optionExpiry: null,
+        optionStrike: null,
+        optionType: null,
+        stake: 50,
+        odds: -110,
+        payout: 95.45,
+        toWin: null,
+        quantity: null,
+        price: null,
+        fee: 0,
+        time: '2027-01-01T12:00:00Z',
+        status: 'open',
+        bonusBet: false,
+        legs: [],
+      },
+      {
+        ...baseLeg({}),
+        app: 'Kalshi',
+        action: 'buy',
+        type: 'parlay',
+        optionExpiry: null,
+        optionStrike: null,
+        optionType: null,
+        stake: 50,
+        odds: null,
+        payout: null,
+        toWin: null,
+        quantity: 100,
+        price: 0.5,
+        fee: 0,
+        time: '2027-01-01T12:00:00Z',
+        status: 'open',
+        bonusBet: false,
+        legs: [
+          baseLeg({
+            ...b,
+            market: 'total',
+            line: 44.5,
+            overUnder: 'over',
+            side: 'no',
+            exactWording: 'Over 44.5 points scored?',
+          }),
+          baseLeg({
+            ...b,
+            market: 'spread',
+            pickedTeamOrPlayer: 'Jacksonville',
+            line: 3.5,
+            side: 'no',
+            exactWording: 'Jacksonville wins by over 3.5 points?',
+          }),
+        ],
+      },
+    ],
+    { ownEvents: [], holdings: [], alpacaConfigured: true },
+    deps,
+  );
+  assert.equal(dkCards[0].selected, true);
+  assert.equal(dkCards[0].instrument?.id, `kalshi:${WJ}-WAS4:no`);
+  assert.equal(dkCards[1].legs[0].outcome, 'no');
+  assert.equal(`${dkCards[1].legs[1].ticker}:${dkCards[1].legs[1].outcome}`, `${WJ}-JAC4:no`);
+
+  // 7) Ambiguous 'closest' leg becomes 'check' (Minor 3).
+  const ambigClosest = await matchKalshiLeg(
+    baseLeg({
+      league: 'NBA',
+      market: 'spread',
+      teamsOrPlayer: ['Los Angeles Lakers'],
+      pickedTeamOrPlayer: 'Los Angeles Lakers',
+      line: -5.5,
+      eventDate: '2027-01-02',
+    }),
+    mkAiWorld(
+      { KXNBAGAME: [['KXNBAGAME-27JAN03LALPHX', 'Los Angeles L vs Phoenix', '']] },
+      {
+        'KXNBASPREAD-27JAN03LALPHX': [
+          mkMkt(
+            'KXNBASPREAD-27JAN03LALPHX',
+            'LAL4',
+            'Los Angeles L wins by over 3.5 points?',
+            3.5,
+            {
+              team: 'Los Angeles L',
+            },
+          ),
+        ],
+      },
+      null,
+    ),
+  );
+  assert.equal(ambigClosest.matchQuality, 'check');
+  assert.ok(ambigClosest.closestNote);
+
+  // 8) Deadline aborts hanging Kalshi calls promptly (Minor 4).
+  clearKalshiSearchCache();
+  const hang = ((_u: unknown, o: { signal: AbortSignal }) =>
+    new Promise((_res, rej) =>
+      o.signal.addEventListener('abort', () => rej(o.signal.reason)),
+    )) as unknown as typeof fetch;
+  const t0 = Date.now();
+  const [hungCard] = await buildReviewCards(
+    [
+      {
+        ...baseLeg({
+          league: 'NFL',
+          market: 'winner',
+          teamsOrPlayer: ['Washington', 'Jacksonville'],
+          pickedTeamOrPlayer: 'Jacksonville',
+          eventDate: '2027-01-10',
+        }),
+        app: 'DraftKings',
+        action: 'buy',
+        type: 'sports_bet',
+        optionExpiry: null,
+        optionStrike: null,
+        optionType: null,
+        stake: 10,
+        odds: 100,
+        payout: 20,
+        toWin: null,
+        quantity: null,
+        price: null,
+        fee: 0,
+        time: '2027-01-01T12:00:00Z',
+        status: 'open',
+        bonusBet: false,
+        legs: [],
+      },
+    ],
+    { ownEvents: [], holdings: [], alpacaConfigured: true },
+    {
+      kalshiApiUrl: 'http://k/v2',
+      kalshiSearchUrl: '',
+      request: hang,
+      deadlineMs: Date.now() + 250,
+    },
+  );
+  const elapsed = Date.now() - t0;
+  assert.ok(elapsed < 1500, `Expected deadline abort < 1500ms, got ${elapsed}ms`);
+  assert.ok(hungCard.warnings.some((w) => /Could not reach Kalshi/.test(w)));
 });

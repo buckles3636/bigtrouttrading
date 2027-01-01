@@ -280,27 +280,71 @@ function pickUniqueTeamBucket(
 
 /**
  * Unified contract-target & outcome derivation shared by deterministic matching and AI verification:
- * - When `leg.side` is 'yes' or 'no' (Kalshi / Robinhood contract slip), `side` IS the outcome and the
- *   named team/line IS the contract itself regardless of +/- sign or over/under wording.
- * - When `leg.side` is null (sportsbook bet slip), apply sportsbook rules (-X => picked YES, +X => opponent NO,
- *   over => YES, under => NO).
+ * - side null -> sportsbook rules (-X => picked YES, +X => opponent NO, over => YES, under => NO).
+ * - side set ('yes' | 'no') on a line contract -> follows the wording + side decision table so
+ *   "Under 44.5" + yes => NO, "Jaguars +3.5" + yes => opponent NO, "wins by over N" + side => named team + side,
+ *   and ambiguous combinations (under + no, ±N spread + no, other side+line) force 'check'.
  */
 function deriveLineSpec(leg: ExtractedLeg): {
   outcome: 'yes' | 'no' | null;
   targetTeam: 'picked' | 'opponent';
+  uncertain?: boolean;
 } {
-  if (leg.side === 'yes' || leg.side === 'no') {
+  if (leg.side === null) {
+    if (leg.overUnder === 'over' || leg.overUnder === 'under') {
+      return { outcome: leg.overUnder === 'under' ? 'no' : 'yes', targetTeam: 'picked' };
+    }
+    if (leg.line !== null && (leg.market === 'spread' || leg.market === 'period' || !leg.market)) {
+      return leg.line > 0
+        ? { outcome: 'no', targetTeam: 'opponent' }
+        : { outcome: 'yes', targetTeam: 'picked' };
+    }
+    return { outcome: null, targetTeam: 'picked' };
+  }
+
+  // Non-line markets with side set (e.g. winner, futures): side applies directly.
+  if (leg.line === null) {
     return { outcome: leg.side, targetTeam: 'picked' };
   }
-  if (leg.overUnder === 'over' || leg.overUnder === 'under') {
-    return { outcome: leg.overUnder === 'under' ? 'no' : 'yes', targetTeam: 'picked' };
+
+  const w = (leg.exactWording || '').toLowerCase();
+  const hasWinsBy = /\bwins?\s+by\b/.test(w);
+  const signedSpread = /(?:^|[\s(])([+-])\d+(?:\.\d+)?(?:\b|$)/.exec(w);
+  const isSpread =
+    leg.market === 'spread' || (!leg.market && !leg.overUnder && (hasWinsBy || !!signedSpread));
+
+  if (isSpread) {
+    if (hasWinsBy) return { outcome: leg.side, targetTeam: 'picked' };
+    if (signedSpread) {
+      const isPlus = signedSpread[1] === '+';
+      if (leg.side === 'yes') {
+        return isPlus
+          ? { outcome: 'no', targetTeam: 'opponent' }
+          : { outcome: 'yes', targetTeam: 'picked' };
+      }
+      return {
+        outcome: isPlus ? 'no' : 'yes',
+        targetTeam: isPlus ? 'opponent' : 'picked',
+        uncertain: true,
+      };
+    }
+    return { outcome: leg.side, targetTeam: 'picked', uncertain: true };
   }
-  if (leg.line !== null && (leg.market === 'spread' || leg.market === 'period' || !leg.market)) {
-    return leg.line > 0
-      ? { outcome: 'no', targetTeam: 'opponent' }
-      : { outcome: 'yes', targetTeam: 'picked' };
+
+  const isUnder = leg.overUnder === 'under' || /\bunder\b/.test(w);
+  const isOver =
+    !isUnder &&
+    (leg.overUnder === 'over' ||
+      /\bover\b|\b\d+(?:\.\d+)?\s*\+|\bat least\b|\bwins?\s+by\s+over\b/.test(w));
+
+  if (isUnder) {
+    if (leg.side === 'yes') return { outcome: 'no', targetTeam: 'picked' };
+    return { outcome: 'no', targetTeam: 'picked', uncertain: true };
   }
-  return { outcome: null, targetTeam: 'picked' };
+  if (isOver) {
+    return { outcome: leg.side, targetTeam: 'picked' };
+  }
+  return { outcome: leg.side, targetTeam: 'picked', uncertain: true };
 }
 
 function candidatePlayerText(c: KalshiCandidate): string {
@@ -353,7 +397,7 @@ function matchKalshiDeterministically(
   leg: ExtractedLeg,
   candidates: readonly KalshiCandidate[],
 ):
-  | { choice: LineChoice; outcome: 'yes' | 'no' }
+  | { choice: LineChoice; outcome: 'yes' | 'no'; forceCheck?: boolean }
   | { winner: KalshiCandidate; outcome: 'yes' | 'no' }
   | null {
   if (!candidates.length) return null;
@@ -393,7 +437,7 @@ function matchKalshiDeterministically(
           spec.outcome,
           leg.exactWording || `${leg.pickedTeamOrPlayer} ${leg.line > 0 ? '+' : ''}${leg.line}`,
         );
-        if (picked) return { choice: picked, outcome: spec.outcome };
+        if (picked) return { choice: picked, outcome: spec.outcome, forceCheck: !!spec.uncertain };
       }
     }
   }
@@ -422,7 +466,7 @@ function matchKalshiDeterministically(
         spec.outcome,
         leg.exactWording || `${leg.overUnder ?? 'over'} ${leg.line}`,
       );
-      if (picked) return { choice: picked, outcome: spec.outcome };
+      if (picked) return { choice: picked, outcome: spec.outcome, forceCheck: !!spec.uncertain };
     }
   }
 
@@ -504,31 +548,10 @@ function extractYears(text: string, eventTicker = ''): string[] {
   return [...out];
 }
 
-/** Parses numeric thresholds including $100k, 1.5m, 0.3%, 25bps, $70,000.00 (excluding years & calendar days). */
-function extractThresholdNumbers(text: string): number[] {
-  const cleaned = text
-    .replace(/,/g, '')
-    .replace(/\b20\d{2}\b/g, ' ')
-    .replace(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\b/gi, ' ');
-  const out: number[] = [];
-  for (const m of cleaned.matchAll(
-    /(?:^|[^\w.])\$?(\d+(?:\.\d+)?)\s*(k|m|b|%|bps)?(?=$|[^\w.])/gi,
-  )) {
-    let val = Number(m[1]);
-    if (!Number.isFinite(val)) continue;
-    const unit = (m[2] || '').toLowerCase();
-    if (unit === 'k') val *= 1_000;
-    else if (unit === 'm') val *= 1_000_000;
-    else if (unit === 'b') val *= 1_000_000_000;
-    out.push(val);
-  }
-  return out;
-}
-
 /**
  * Verifies a second-stage AI contract pick in code. AI NEVER unilaterally declares 'exact':
- * code validates period, side, team/player, line, month/year, numbers (k/m/%/bps), and uniqueness.
- * Default for AI picks is 'check' (unticked); only fully proven matches become 'exact'.
+ * code validates period, side, team/player, line, and date/option consistency.
+ * Non-game AI picks (futures, politics, economics, crypto_price) always return 'check' (or 'none' on mismatch).
  */
 function verifyAiPick(
   leg: ExtractedLeg,
@@ -550,7 +573,7 @@ function verifyAiPick(
 
   // 2. Code-derived side verification using the same deriveLineSpec helper.
   const spec = deriveLineSpec(leg);
-  if (spec.outcome && picked.outcome !== spec.outcome) {
+  if (!spec.uncertain && spec.outcome && picked.outcome !== spec.outcome) {
     return emptyLegResult(betText, alts);
   }
 
@@ -577,14 +600,14 @@ function verifyAiPick(
     if (!matching.length) return emptyLegResult(betText, alts);
   } else if (isGameSports && leg.pickedTeamOrPlayer) {
     const matchesPicked = candidateMatchesTeam(chosen, leg.pickedTeamOrPlayer, leg.league);
-    if (spec.targetTeam === 'opponent') {
+    if (!spec.uncertain && spec.targetTeam === 'opponent') {
       if (matchesPicked || picked.outcome !== 'no') return emptyLegResult(betText, alts);
-    } else if (!matchesPicked) {
+    } else if (!spec.uncertain && !matchesPicked) {
       return emptyLegResult(betText, alts);
     }
   }
 
-  // 5. Line contracts: code verifies exact vs closest + tie pairing (and downgrades ambiguous games to 'check').
+  // 5. Line contracts: code verifies exact vs closest + tie pairing (ambiguous or uncertain always becomes 'check').
   if (leg.line !== null) {
     if (chosen.strikeType === 'greater' && chosen.floorStrike !== null) {
       const siblings = candidates.filter(
@@ -600,9 +623,7 @@ function verifyAiPick(
       );
       if (verified) {
         const q: MatchQuality =
-          verified.main.ambiguousGame && verified.matchQuality === 'exact'
-            ? 'check'
-            : verified.matchQuality;
+          verified.main.ambiguousGame || spec.uncertain ? 'check' : verified.matchQuality;
         return {
           bet: betText,
           matchQuality: q,
@@ -669,98 +690,34 @@ function verifyAiPick(
   }
 
   // 7. Non-game prediction / futures / politics / economics / crypto_price:
-  //    Default to 'check'. Only upgrade to 'exact' when option, side, every date part (year + month),
-  //    every number (including k/m/%/bps), AND event uniqueness are proven in code!
+  //    Reject hard date/option contradictions; otherwise always return 'check' so the player confirms.
   const fullHay = `${chosen.eventTitle} ${chosen.title} ${chosen.yesLabel} ${chosen.ticker}`;
   const fullNorm = normText(fullHay);
   const wording = leg.exactWording || '';
 
-  // Years: explicit year must match candidate year; wrong year is rejected.
   const reqYears = extractYears(wording);
   const candYears = extractYears(fullHay, chosen.eventTicker);
   if (reqYears.length && candYears.length && !reqYears.some((y) => candYears.includes(y))) {
     return emptyLegResult(betText, alts);
   }
-  const yearProven = !reqYears.length || reqYears.every((y) => candYears.includes(y));
 
-  // Months: explicit month must match candidate month; wrong month is rejected!
   const reqMonths = extractMonths(wording);
   const candMonths = extractMonths(`${chosen.eventTitle} ${chosen.title} ${chosen.eventTicker}`);
   if (reqMonths.length && candMonths.length && !reqMonths.some((m) => candMonths.includes(m))) {
     return emptyLegResult(betText, alts);
   }
-  const monthProven = !reqMonths.length || reqMonths.every((m) => candMonths.includes(m));
 
-  // Option / team / choice verification.
-  let optionProven = !leg.pickedTeamOrPlayer;
   if (leg.pickedTeamOrPlayer) {
     const pickedWords = significantWords(leg.pickedTeamOrPlayer);
     const matchesTeam = candidateMatchesTeam(chosen, leg.pickedTeamOrPlayer, leg.league);
-    const wordsHit = pickedWords.length > 0 && pickedWords.every((w) => fullNorm.includes(w));
-    if (matchesTeam || wordsHit) {
-      optionProven = true;
-    } else if (!pickedWords.some((w) => fullNorm.includes(w))) {
+    if (!matchesTeam && pickedWords.length > 0 && !pickedWords.some((w) => fullNorm.includes(w))) {
       return emptyLegResult(betText, alts);
     }
   }
 
-  // Numbers (handles $100k, 1.5m, 0.3%, 25bps, $70,000): every number shown in wording must match!
-  const reqNums = extractThresholdNumbers(wording);
-  const candNums = [
-    ...(chosen.floorStrike !== null ? [chosen.floorStrike] : []),
-    ...extractThresholdNumbers(`${chosen.title} ${chosen.yesLabel}`),
-  ];
-  let numbersProven = true;
-  if (reqNums.length) {
-    if (chosen.floorStrike !== null) {
-      numbersProven = reqNums.some((n) => Math.abs(n - chosen.floorStrike!) < 1e-6);
-    } else {
-      numbersProven = reqNums.every((n) => candNums.some((cn) => Math.abs(cn - n) < 1e-6));
-    }
-  }
-
-  // Event uniqueness: if multiple distinct candidate events fit the same bet (e.g. 2027 & 2028 Super Bowl
-  // when slip has no year), never mark 'exact' — leave as 'check'!
-  const distinctEvents = new Set(candidates.map((c) => c.eventTicker).filter(Boolean));
-  let eventUnique = distinctEvents.size <= 1;
-  if (!eventUnique) {
-    // Multiple events present: unique only if exactly ONE event matches all requested years/months/option.
-    const matchingEvents = new Set<string>();
-    for (const c of candidates) {
-      const cHay = `${c.eventTitle} ${c.title} ${c.yesLabel} ${c.ticker}`;
-      const cYrs = extractYears(cHay, c.eventTicker);
-      const cMos = extractMonths(`${c.eventTitle} ${c.title} ${c.eventTicker}`);
-      if (reqYears.length && !reqYears.every((y) => cYrs.includes(y))) continue;
-      if (reqMonths.length && !reqMonths.every((m) => cMos.includes(m))) continue;
-      if (
-        leg.pickedTeamOrPlayer &&
-        !candidateMatchesTeam(c, leg.pickedTeamOrPlayer, leg.league) &&
-        !significantWords(leg.pickedTeamOrPlayer).every((w) => normText(cHay).includes(w))
-      )
-        continue;
-      if (c.eventTicker) matchingEvents.add(c.eventTicker);
-    }
-    eventUnique = matchingEvents.size === 1;
-  }
-
-  const wordingWords = significantWords(wording);
-  const wordingHits = wordingWords.filter((w) => fullNorm.includes(w)).length;
-  const wordingProven = wordingWords.length > 0 && wordingHits >= Math.min(2, wordingWords.length);
-
-  const quality: MatchQuality =
-    !chosen.ambiguousGame &&
-    yearProven &&
-    monthProven &&
-    optionProven &&
-    numbersProven &&
-    eventUnique &&
-    wordingProven
-      ? 'exact'
-      : 'check';
-
   return {
     bet: betText,
-    matchQuality: quality,
+    matchQuality: 'check',
     closestNote: null,
     ticker: chosen.ticker,
     outcome: picked.outcome,
@@ -817,7 +774,7 @@ function deterministicResult(
   const { main, tie, matchQuality, closestNote } = det.choice;
   return {
     bet: betText,
-    matchQuality: main.ambiguousGame && matchQuality === 'exact' ? 'check' : matchQuality,
+    matchQuality: main.ambiguousGame || det.forceCheck ? 'check' : matchQuality,
     closestNote,
     ticker: main.ticker,
     outcome: det.outcome,
@@ -1067,426 +1024,739 @@ export async function buildReviewCards(
   const cards: ReviewTradeCard[] = [];
   const cbReq = deps.coinbaseRequest ?? deps.request ?? fetch;
   const deadline = deps.deadlineMs ?? Date.now() + 75_000;
-  const signal = deps.signal ?? deps.openai?.signal;
+  const outerSignal = deps.signal ?? deps.openai?.signal;
+  const deadlineCtrl = new AbortController();
+  const deadlineTimer = setTimeout(
+    () => deadlineCtrl.abort(new Error('deadline exceeded')),
+    Math.max(1, deadline - Date.now()),
+  );
+  deadlineTimer.unref?.();
+  const signal = outerSignal
+    ? AbortSignal.any([outerSignal, deadlineCtrl.signal])
+    : deadlineCtrl.signal;
   const remainingMs = () => Math.max(0, deadline - Date.now());
-
-  const isDuplicate = (instrumentId: string | undefined, qty: string, action: 'buy' | 'sell') => {
-    if (!instrumentId || !qty) return false;
-    let qDec: Decimal;
-    try {
-      qDec = new Decimal(qty).abs().toDecimalPlaces(2);
-      if (action === 'sell') qDec = qDec.neg();
-    } catch {
-      return false;
-    }
-    return context.ownEvents.some((e) => {
-      if (e.voidedAt || e.data.type !== 'trade') return false;
-      if (e.data.instrument.id !== instrumentId) return false;
-      return new Decimal(e.data.quantity).toDecimalPlaces(2).eq(qDec);
-    });
-  };
-
-  // Pre-match all Kalshi prediction/sportsbook/parlay legs across all trades with bounded batched AI picking.
-  type PendingLegJob = {
-    tradeIdx: number;
-    legIdx: number;
-    leg: ExtractedLeg;
-    betText: string;
-    candidates: KalshiCandidate[];
-    alts: ReturnType<typeof toAlt>[];
-    result: MatchedLegResult | null;
-  };
-  const kalshiJobsByTrade = new Map<number, PendingLegJob[]>();
-
-  for (let idx = 0; idx < trades.length; idx++) {
-    const t = trades[idx];
-    if (
-      t.type === 'stock' ||
-      t.type === 'etf' ||
-      t.type === 'option' ||
-      t.type === 'crypto' ||
-      t.type === 'perp'
-    )
-      continue;
-    const isParlay = t.type === 'parlay' || t.legs.length >= 2;
-    const rawLegs: ExtractedLeg[] = isParlay
-      ? t.legs.map((leg) => ({
-          ...leg,
-          league: leg.league || t.league,
-          eventDate: leg.eventDate || t.eventDate,
-          teamsOrPlayer:
-            leg.teamsOrPlayer.length >= 2 || !t.teamsOrPlayer.length
-              ? leg.teamsOrPlayer
-              : [...new Set([...leg.teamsOrPlayer, ...t.teamsOrPlayer])],
-        }))
-      : [
-          {
-            exactWording: t.exactWording,
-            teamsOrPlayer: t.teamsOrPlayer,
-            pickedTeamOrPlayer: t.pickedTeamOrPlayer,
-            league: t.league,
-            market: t.market,
-            stat: t.stat,
-            period: t.period,
-            line: t.line,
-            overUnder: t.overUnder,
-            side: t.side,
-            eventDate: t.eventDate,
-            symbol: t.symbol,
-          },
-        ];
-    kalshiJobsByTrade.set(
-      idx,
-      rawLegs.map((leg, legIdx) => ({
-        tradeIdx: idx,
-        legIdx,
-        leg,
-        betText: describeExtractedLeg(leg),
-        candidates: [],
-        alts: [],
-        result: null,
-      })),
-    );
-  }
-
-  const allJobs = [...kalshiJobsByTrade.values()].flat();
-  if (allJobs.length) {
-    // 1. Fetch Kalshi candidates for all legs in parallel (capped concurrency 4, respecting shared deadline).
-    await parallelLimit(allJobs, 4, async (job) => {
-      if (signal?.aborted || remainingMs() < 2000) {
-        job.result = emptyLegResult(job.betText);
-        return;
-      }
-      const status: KalshiSearchStatus = { kalshiError: false, partial: false };
-      const candidates = await findKalshiCandidates(job.leg, { ...deps, signal, status });
-      job.candidates = candidates;
-      job.alts = candidates.slice(0, 12).map(toAlt);
-      if (!candidates.length) {
-        const empty = emptyLegResult(job.betText);
-        if (status.kalshiError) empty.kalshiError = true;
-        job.result = empty;
-        return;
-      }
-      const det = matchKalshiDeterministically(job.leg, candidates);
-      if (det) job.result = deterministicResult(job.betText, det, job.alts);
-    });
-
-    // 2. Batch all remaining undecided legs into at most MAX_PICK_CALLS paid AI calls within the shared deadline.
-    const undecided = allJobs.filter((j) => !j.result && j.candidates.length > 0);
-    let pickCalls = 0;
-    for (let i = 0; i < undecided.length; i += PICK_BATCH_SIZE) {
-      const slice = undecided.slice(i, i + PICK_BATCH_SIZE);
-      if (pickCalls >= MAX_PICK_CALLS || signal?.aborted || remainingMs() < 4000) {
-        for (const j of slice) j.result = emptyLegResult(j.betText, j.alts);
-        continue;
-      }
-      pickCalls++;
+  try {
+    const isDuplicate = (instrumentId: string | undefined, qty: string, action: 'buy' | 'sell') => {
+      if (!instrumentId || !qty) return false;
+      let qDec: Decimal;
       try {
-        const pickedMap = await pickCandidateContractsBatch(
-          slice.map((j, k) => ({
-            id: `${j.tradeIdx}:${j.legIdx}:${k}`,
-            bet: j.leg,
-            candidates: j.candidates.map(toSummary),
-          })),
-          {
-            ...deps.openai,
-            signal,
-            timeoutMs: Math.min(deps.openai?.timeoutMs ?? 25_000, remainingMs()),
-          },
-        );
-        for (let k = 0; k < slice.length; k++) {
-          const j = slice[k];
-          const picked = pickedMap.get(`${j.tradeIdx}:${j.legIdx}:${k}`) ?? {
-            ticker: null,
-            outcome: null,
-          };
-          j.result = verifyAiPick(j.leg, j.betText, picked, j.candidates, j.alts);
-        }
+        qDec = new Decimal(qty).abs().toDecimalPlaces(2);
+        if (action === 'sell') qDec = qDec.neg();
       } catch {
-        for (const j of slice) j.result = emptyLegResult(j.betText, j.alts);
+        return false;
       }
-    }
-  }
-
-  for (let idx = 0; idx < trades.length; idx++) {
-    const t = trades[idx];
-    const isCashOut = t.status === 'cashed_out';
-    const action: 'buy' | 'sell' = t.action === 'sell' || isCashOut ? 'sell' : 'buy';
-    let alreadyDecided = t.status === 'won' || t.status === 'lost';
-    const warnings: string[] = [];
-    const missingFields: string[] = [];
-    const platform = (t.app || '').trim();
-    if (!platform) missingFields.push('platform');
-    const fee = t.fee !== null && t.fee >= 0 ? new Decimal(t.fee).toFixed() : '0';
-    const { executedAt, executedLocal } = parseExtractedTime(t.time);
-    if (!executedAt && !executedLocal) missingFields.push('time');
-
-    if (alreadyDecided)
-      warnings.push(
-        `This bet is already ${t.status?.replace('_', ' ')}. Decided bets cannot be added from a screenshot.`,
-      );
-    if (t.bonusBet)
-      warnings.push('Marked as a bonus or free bet. Check whether it counts under the rules.');
-
-    // --- Stocks, ETFs, Options (Alpaca) ---
-    if (t.type === 'stock' || t.type === 'etf' || t.type === 'option') {
-      const sym = (t.symbol || '').toUpperCase().replace(/[^A-Z0-9.]/g, '');
-      const provider = context.alpacaConfigured ? 'alpaca' : 'manual';
-      let instrument: Instrument | null = null;
-      if (t.type === 'option') {
-        if (!sym) missingFields.push('symbol');
-        if (!t.optionExpiry) missingFields.push('expiry');
-        if (t.optionStrike === null) missingFields.push('strike');
-        if (!t.optionType) missingFields.push('call/put');
-        if (sym && t.optionExpiry && t.optionStrike !== null && t.optionType) {
-          const strike = new Decimal(t.optionStrike).toFixed();
-          try {
-            instrument = {
-              id: `option:${sym}:${t.optionExpiry}:${t.optionType}:${strike}:100`,
-              label: `${sym} ${t.optionExpiry} ${strike} ${t.optionType}`,
-              kind: 'option',
-              multiplier: '100',
-              currency: 'USD',
-              provider,
-              providerId:
-                provider === 'alpaca'
-                  ? optionSymbol(sym, t.optionExpiry, strike, t.optionType)
-                  : '',
-              expiry: t.optionExpiry,
-              strike,
-              optionType: t.optionType,
-            };
-          } catch {
-            missingFields.push('option contract');
-          }
-        }
-      } else {
-        if (!sym) missingFields.push('symbol');
-        else
-          instrument = {
-            id: `${t.type}:${provider}:${sym}`,
-            label: sym,
-            kind: t.type,
-            multiplier: '1',
-            currency: 'USD',
-            provider,
-            providerId: provider === 'alpaca' ? sym : '',
-          };
-      }
-      const quantity =
-        t.quantity !== null && t.quantity > 0
-          ? new Decimal(t.quantity).toFixed()
-          : t.stake !== null && t.price !== null && t.price > 0 && t.type !== 'option'
-            ? new Decimal(t.stake).div(t.price).toDecimalPlaces(8, Decimal.ROUND_DOWN).toFixed()
-            : '';
-      const price =
-        t.price !== null && t.price >= 0
-          ? new Decimal(t.price).toFixed()
-          : t.stake !== null && t.quantity !== null && t.quantity > 0 && t.type !== 'option'
-            ? new Decimal(t.stake).div(t.quantity).toDecimalPlaces(4).toFixed()
-            : '';
-      if (!quantity) missingFields.push('quantity');
-      if (!price) missingFields.push('price');
-
-      let maxSellQuantity: string | null = null;
-      if (action === 'sell') {
-        const held = context.holdings.find((h) => {
-          if (instrument && h.instrument.id === instrument.id) return true;
-          if (t.type === 'option') {
-            return (
-              h.instrument.kind === 'option' &&
-              !!instrument?.providerId &&
-              h.instrument.providerId === instrument.providerId
-            );
-          }
-          // Cross-match stock and ETF holdings by symbol (Finding 19).
-          return (
-            (h.instrument.kind === 'stock' || h.instrument.kind === 'etf') &&
-            (h.instrument.providerId.toUpperCase() === sym ||
-              h.instrument.label.toUpperCase() === sym)
-          );
-        });
-        if (held && new Decimal(held.quantity).gt(0)) {
-          instrument = held.instrument;
-          const heldQty = new Decimal(held.quantity);
-          maxSellQuantity = heldQty.toFixed();
-          if (quantity && new Decimal(quantity).gt(heldQty)) {
-            warnings.push(
-              `You only hold ${heldQty.toFixed()} — reduce the quantity before posting.`,
-            );
-          }
-        } else {
-          maxSellQuantity = '0';
-          warnings.push('No matching open holding found to sell.');
-        }
-      }
-
-      if (isDuplicate(instrument?.id, quantity, action))
-        warnings.push('A trade with the same contract and quantity is already on the tape.');
-
-      const sellExceeded =
-        maxSellQuantity !== null &&
-        (maxSellQuantity === '0' || (!!quantity && new Decimal(quantity).gt(maxSellQuantity)));
-
-      cards.push({
-        id: `card-${idx}`,
-        selected:
-          !alreadyDecided &&
-          !t.bonusBet &&
-          !sellExceeded &&
-          !warnings.some((w) => w.includes('already on the tape')) &&
-          !!instrument &&
-          missingFields.length === 0,
-        action,
-        kind: t.type,
-        platform,
-        bet: null,
-        eventSummary: null,
-        matchQuality: instrument ? 'exact' : 'none',
-        closestNote: null,
-        instrument,
-        quantity,
-        price,
-        fee,
-        leverage: '',
-        stake: t.stake !== null ? String(t.stake) : '',
-        payout: '',
-        odds: '',
-        executedAt,
-        executedLocal,
-        maxSellQuantity,
-        livePrice: null,
-        liveSource: provider === 'alpaca' ? 'Alpaca' : null,
-        status: t.status,
-        bonusBet: t.bonusBet,
-        alreadyDecided,
-        warnings,
-        missingFields,
-        legs: [],
-        alternatives: [],
-        prefill: {
-          kind: t.type,
-          symbol: sym,
-          side: action,
-          price,
-          quantity,
-          platform,
-          ...(t.optionExpiry ? { optionExpiry: t.optionExpiry } : {}),
-          ...(t.optionStrike !== null ? { optionStrike: String(t.optionStrike) } : {}),
-          ...(t.optionType ? { optionType: t.optionType } : {}),
-        },
+      return context.ownEvents.some((e) => {
+        if (e.voidedAt || e.data.type !== 'trade') return false;
+        if (e.data.instrument.id !== instrumentId) return false;
+        return new Decimal(e.data.quantity).toDecimalPlaces(2).eq(qDec);
       });
-      continue;
+    };
+
+    // Pre-match all Kalshi prediction/sportsbook/parlay legs across all trades with bounded batched AI picking.
+    type PendingLegJob = {
+      tradeIdx: number;
+      legIdx: number;
+      leg: ExtractedLeg;
+      betText: string;
+      candidates: KalshiCandidate[];
+      alts: ReturnType<typeof toAlt>[];
+      result: MatchedLegResult | null;
+    };
+    const kalshiJobsByTrade = new Map<number, PendingLegJob[]>();
+
+    for (let idx = 0; idx < trades.length; idx++) {
+      const t = trades[idx];
+      if (
+        t.type === 'stock' ||
+        t.type === 'etf' ||
+        t.type === 'option' ||
+        t.type === 'crypto' ||
+        t.type === 'perp'
+      )
+        continue;
+      const isParlay = t.type === 'parlay' || t.legs.length >= 2;
+      const keepSide =
+        t.type === 'prediction' || (t.type === 'parlay' && /kalshi|robinhood/i.test(t.app || ''));
+      const rawLegs: ExtractedLeg[] = isParlay
+        ? t.legs.map((leg) => ({
+            ...leg,
+            side: keepSide ? leg.side : null,
+            league: leg.league || t.league,
+            eventDate: leg.eventDate || t.eventDate,
+            teamsOrPlayer:
+              leg.teamsOrPlayer.length >= 2 || !t.teamsOrPlayer.length
+                ? leg.teamsOrPlayer
+                : [...new Set([...leg.teamsOrPlayer, ...t.teamsOrPlayer])],
+          }))
+        : [
+            {
+              exactWording: t.exactWording,
+              teamsOrPlayer: t.teamsOrPlayer,
+              pickedTeamOrPlayer: t.pickedTeamOrPlayer,
+              league: t.league,
+              market: t.market,
+              stat: t.stat,
+              period: t.period,
+              line: t.line,
+              overUnder: t.overUnder,
+              side: keepSide ? t.side : null,
+              eventDate: t.eventDate,
+              symbol: t.symbol,
+            },
+          ];
+      kalshiJobsByTrade.set(
+        idx,
+        rawLegs.map((leg, legIdx) => ({
+          tradeIdx: idx,
+          legIdx,
+          leg,
+          betText: describeExtractedLeg(leg),
+          candidates: [],
+          alts: [],
+          result: null,
+        })),
+      );
     }
 
-    // --- Crypto & Crypto Perps (Coinbase) ---
-    if (t.type === 'crypto' || t.type === 'perp') {
-      const sym = (t.symbol || '')
-        .toUpperCase()
-        .replace(/[^A-Z0-9-]/g, '')
-        .replace(/-USD$/, '');
-      let instrument: Instrument | null = null;
-      let livePrice: string | null = null;
-      let liveSource: string | null = null;
+    const allJobs = [...kalshiJobsByTrade.values()].flat();
+    if (allJobs.length) {
+      // 1. Fetch Kalshi candidates for all legs in parallel (capped concurrency 4, respecting shared deadline).
+      await parallelLimit(allJobs, 4, async (job) => {
+        if (signal.aborted || remainingMs() < 100) {
+          const empty = emptyLegResult(job.betText);
+          empty.kalshiError = true;
+          job.result = empty;
+          return;
+        }
+        const status: KalshiSearchStatus = { kalshiError: false, partial: false };
+        const candidates = await findKalshiCandidates(job.leg, { ...deps, signal, status });
+        job.candidates = candidates;
+        job.alts = candidates.slice(0, 12).map(toAlt);
+        if (!candidates.length) {
+          const empty = emptyLegResult(job.betText);
+          if (status.kalshiError) empty.kalshiError = true;
+          job.result = empty;
+          return;
+        }
+        const det = matchKalshiDeterministically(job.leg, candidates);
+        if (det) job.result = deterministicResult(job.betText, det, job.alts);
+      });
 
-      if (t.type === 'perp') {
+      // 2. Batch all remaining undecided legs into at most MAX_PICK_CALLS paid AI calls within the shared deadline.
+      const undecided = allJobs.filter((j) => !j.result && j.candidates.length > 0);
+      let pickCalls = 0;
+      for (let i = 0; i < undecided.length; i += PICK_BATCH_SIZE) {
+        const slice = undecided.slice(i, i + PICK_BATCH_SIZE);
+        if (pickCalls >= MAX_PICK_CALLS || signal?.aborted || remainingMs() < 4000) {
+          for (const j of slice) j.result = emptyLegResult(j.betText, j.alts);
+          continue;
+        }
+        pickCalls++;
         try {
-          const products = await futuresProducts();
-          const p = products.find(
-            (x: { id: string; base: string; label: string; multiplier: string }) =>
-              x.id.toUpperCase() === (t.symbol || '').toUpperCase() || x.base.toUpperCase() === sym,
+          const pickedMap = await pickCandidateContractsBatch(
+            slice.map((j, k) => ({
+              id: `${j.tradeIdx}:${j.legIdx}:${k}`,
+              bet: j.leg,
+              candidates: j.candidates.map(toSummary),
+            })),
+            {
+              ...deps.openai,
+              signal,
+              timeoutMs: Math.min(deps.openai?.timeoutMs ?? 25_000, remainingMs()),
+            },
           );
-          if (p) {
-            instrument = {
-              id: `perp:coinbase:${p.id}`,
-              label: p.label,
-              kind: 'perp',
-              multiplier: p.multiplier,
-              currency: 'USD',
-              provider: 'coinbase',
-              providerId: p.id,
+          for (let k = 0; k < slice.length; k++) {
+            const j = slice[k];
+            const picked = pickedMap.get(`${j.tradeIdx}:${j.legIdx}:${k}`) ?? {
+              ticker: null,
+              outcome: null,
             };
-            liveSource = 'Coinbase futures';
+            j.result = verifyAiPick(j.leg, j.betText, picked, j.candidates, j.alts);
           }
         } catch {
-          warnings.push('Could not load Coinbase futures list.');
-        }
-        if (!instrument) missingFields.push('futures contract');
-        if (action === 'buy') {
-          missingFields.push('leverage');
-          warnings.push(
-            'Perpetual futures require leverage or opening margin. Enter leverage below or use Enter by hand.',
-          );
-        }
-      } else {
-        const spot = sym ? await checkCoinbaseSpot(sym, cbReq, signal) : null;
-        if (spot) {
-          instrument = {
-            id: `crypto:coinbase:${spot.pair}`,
-            label: spot.pair,
-            kind: 'crypto',
-            multiplier: '1',
-            currency: 'USD',
-            provider: 'coinbase',
-            providerId: spot.pair,
-          };
-          livePrice = spot.price;
-          liveSource = 'Coinbase';
-        } else if (sym) {
-          instrument = {
-            id: `crypto:manual:${sym}`,
-            label: sym,
-            kind: 'crypto',
-            multiplier: '1',
-            currency: 'USD',
-            provider: 'manual',
-            providerId: '',
-          };
-          warnings.push(`${sym} was not found on Coinbase; it will need manual pricing.`);
-        } else {
-          missingFields.push('symbol');
+          for (const j of slice) j.result = emptyLegResult(j.betText, j.alts);
         }
       }
-      const quantity =
-        t.quantity !== null && t.quantity > 0
-          ? new Decimal(t.quantity).toFixed()
-          : t.stake !== null && t.price !== null && t.price > 0
-            ? new Decimal(t.stake).div(t.price).toDecimalPlaces(8, Decimal.ROUND_DOWN).toFixed()
-            : '';
-      // Never silently guess entry price from live spot when screenshot omitted price (Finding 10).
-      const price =
-        t.price !== null && t.price >= 0
-          ? new Decimal(t.price).toFixed()
-          : t.stake !== null && t.quantity !== null && t.quantity > 0
-            ? new Decimal(t.stake).div(t.quantity).toDecimalPlaces(4).toFixed()
-            : '';
-      if (!quantity) missingFields.push('quantity');
-      if (!price) missingFields.push('price');
+    }
 
-      let maxSellQuantity: string | null = null;
-      if (action === 'sell') {
-        const held = context.holdings.find(
-          (h) =>
-            (instrument && h.instrument.id === instrument.id) ||
-            (h.instrument.kind === t.type &&
-              (h.instrument.providerId.toUpperCase() === `${sym}-USD` ||
-                h.instrument.providerId.toUpperCase() === sym ||
-                h.instrument.label.toUpperCase() === `${sym}-USD`)),
+    for (let idx = 0; idx < trades.length; idx++) {
+      const t = trades[idx];
+      const isCashOut = t.status === 'cashed_out';
+      const action: 'buy' | 'sell' = t.action === 'sell' || isCashOut ? 'sell' : 'buy';
+      let alreadyDecided = t.status === 'won' || t.status === 'lost';
+      const warnings: string[] = [];
+      const missingFields: string[] = [];
+      const platform = (t.app || '').trim();
+      if (!platform) missingFields.push('platform');
+      const fee = t.fee !== null && t.fee >= 0 ? new Decimal(t.fee).toFixed() : '0';
+      const { executedAt, executedLocal } = parseExtractedTime(t.time);
+      if (!executedAt && !executedLocal) missingFields.push('time');
+
+      if (alreadyDecided)
+        warnings.push(
+          `This bet is already ${t.status?.replace('_', ' ')}. Decided bets cannot be added from a screenshot.`,
         );
-        if (held && new Decimal(held.quantity).gt(0)) {
-          instrument = held.instrument;
-          const heldQty = new Decimal(held.quantity);
-          maxSellQuantity = heldQty.toFixed();
-          if (quantity && new Decimal(quantity).gt(heldQty)) {
+      if (t.bonusBet)
+        warnings.push('Marked as a bonus or free bet. Check whether it counts under the rules.');
+
+      // --- Stocks, ETFs, Options (Alpaca) ---
+      if (t.type === 'stock' || t.type === 'etf' || t.type === 'option') {
+        const sym = (t.symbol || '').toUpperCase().replace(/[^A-Z0-9.]/g, '');
+        const provider = context.alpacaConfigured ? 'alpaca' : 'manual';
+        let instrument: Instrument | null = null;
+        if (t.type === 'option') {
+          if (!sym) missingFields.push('symbol');
+          if (!t.optionExpiry) missingFields.push('expiry');
+          if (t.optionStrike === null) missingFields.push('strike');
+          if (!t.optionType) missingFields.push('call/put');
+          if (sym && t.optionExpiry && t.optionStrike !== null && t.optionType) {
+            const strike = new Decimal(t.optionStrike).toFixed();
+            try {
+              instrument = {
+                id: `option:${sym}:${t.optionExpiry}:${t.optionType}:${strike}:100`,
+                label: `${sym} ${t.optionExpiry} ${strike} ${t.optionType}`,
+                kind: 'option',
+                multiplier: '100',
+                currency: 'USD',
+                provider,
+                providerId:
+                  provider === 'alpaca'
+                    ? optionSymbol(sym, t.optionExpiry, strike, t.optionType)
+                    : '',
+                expiry: t.optionExpiry,
+                strike,
+                optionType: t.optionType,
+              };
+            } catch {
+              missingFields.push('option contract');
+            }
+          }
+        } else {
+          if (!sym) missingFields.push('symbol');
+          else
+            instrument = {
+              id: `${t.type}:${provider}:${sym}`,
+              label: sym,
+              kind: t.type,
+              multiplier: '1',
+              currency: 'USD',
+              provider,
+              providerId: provider === 'alpaca' ? sym : '',
+            };
+        }
+        const quantity =
+          t.quantity !== null && t.quantity > 0
+            ? new Decimal(t.quantity).toFixed()
+            : t.stake !== null && t.price !== null && t.price > 0 && t.type !== 'option'
+              ? new Decimal(t.stake).div(t.price).toDecimalPlaces(8, Decimal.ROUND_DOWN).toFixed()
+              : '';
+        const price =
+          t.price !== null && t.price >= 0
+            ? new Decimal(t.price).toFixed()
+            : t.stake !== null && t.quantity !== null && t.quantity > 0 && t.type !== 'option'
+              ? new Decimal(t.stake).div(t.quantity).toDecimalPlaces(4).toFixed()
+              : '';
+        if (!quantity) missingFields.push('quantity');
+        if (!price) missingFields.push('price');
+
+        let maxSellQuantity: string | null = null;
+        if (action === 'sell') {
+          const held = context.holdings.find((h) => {
+            if (instrument && h.instrument.id === instrument.id) return true;
+            if (t.type === 'option') {
+              return (
+                h.instrument.kind === 'option' &&
+                !!instrument?.providerId &&
+                h.instrument.providerId === instrument.providerId
+              );
+            }
+            // Cross-match stock and ETF holdings by symbol (Finding 19).
+            return (
+              (h.instrument.kind === 'stock' || h.instrument.kind === 'etf') &&
+              (h.instrument.providerId.toUpperCase() === sym ||
+                h.instrument.label.toUpperCase() === sym)
+            );
+          });
+          if (held && new Decimal(held.quantity).gt(0)) {
+            instrument = held.instrument;
+            const heldQty = new Decimal(held.quantity);
+            maxSellQuantity = heldQty.toFixed();
+            if (quantity && new Decimal(quantity).gt(heldQty)) {
+              warnings.push(
+                `You only hold ${heldQty.toFixed()} — reduce the quantity before posting.`,
+              );
+            }
+          } else {
+            maxSellQuantity = '0';
+            warnings.push('No matching open holding found to sell.');
+          }
+        }
+
+        if (isDuplicate(instrument?.id, quantity, action))
+          warnings.push('A trade with the same contract and quantity is already on the tape.');
+
+        const sellExceeded =
+          maxSellQuantity !== null &&
+          (maxSellQuantity === '0' || (!!quantity && new Decimal(quantity).gt(maxSellQuantity)));
+
+        cards.push({
+          id: `card-${idx}`,
+          selected:
+            !alreadyDecided &&
+            !t.bonusBet &&
+            !sellExceeded &&
+            !warnings.some((w) => w.includes('already on the tape')) &&
+            !!instrument &&
+            missingFields.length === 0,
+          action,
+          kind: t.type,
+          platform,
+          bet: null,
+          eventSummary: null,
+          matchQuality: instrument ? 'exact' : 'none',
+          closestNote: null,
+          instrument,
+          quantity,
+          price,
+          fee,
+          leverage: '',
+          stake: t.stake !== null ? String(t.stake) : '',
+          payout: '',
+          odds: '',
+          executedAt,
+          executedLocal,
+          maxSellQuantity,
+          livePrice: null,
+          liveSource: provider === 'alpaca' ? 'Alpaca' : null,
+          status: t.status,
+          bonusBet: t.bonusBet,
+          alreadyDecided,
+          warnings,
+          missingFields,
+          legs: [],
+          alternatives: [],
+          prefill: {
+            kind: t.type,
+            symbol: sym,
+            side: action,
+            price,
+            quantity,
+            platform,
+            ...(t.optionExpiry ? { optionExpiry: t.optionExpiry } : {}),
+            ...(t.optionStrike !== null ? { optionStrike: String(t.optionStrike) } : {}),
+            ...(t.optionType ? { optionType: t.optionType } : {}),
+          },
+        });
+        continue;
+      }
+
+      // --- Crypto & Crypto Perps (Coinbase) ---
+      if (t.type === 'crypto' || t.type === 'perp') {
+        const sym = (t.symbol || '')
+          .toUpperCase()
+          .replace(/[^A-Z0-9-]/g, '')
+          .replace(/-USD$/, '');
+        let instrument: Instrument | null = null;
+        let livePrice: string | null = null;
+        let liveSource: string | null = null;
+
+        if (t.type === 'perp') {
+          try {
+            const products = await futuresProducts();
+            const p = products.find(
+              (x: { id: string; base: string; label: string; multiplier: string }) =>
+                x.id.toUpperCase() === (t.symbol || '').toUpperCase() ||
+                x.base.toUpperCase() === sym,
+            );
+            if (p) {
+              instrument = {
+                id: `perp:coinbase:${p.id}`,
+                label: p.label,
+                kind: 'perp',
+                multiplier: p.multiplier,
+                currency: 'USD',
+                provider: 'coinbase',
+                providerId: p.id,
+              };
+              liveSource = 'Coinbase futures';
+            }
+          } catch {
+            warnings.push('Could not load Coinbase futures list.');
+          }
+          if (!instrument) missingFields.push('futures contract');
+          if (action === 'buy') {
+            missingFields.push('leverage');
             warnings.push(
-              `You only hold ${heldQty.toFixed()} — reduce the quantity before posting.`,
+              'Perpetual futures require leverage or opening margin. Enter leverage below or use Enter by hand.',
             );
           }
         } else {
-          maxSellQuantity = '0';
-          warnings.push('No matching open holding found to sell.');
+          const spot = sym ? await checkCoinbaseSpot(sym, cbReq, signal) : null;
+          if (spot) {
+            instrument = {
+              id: `crypto:coinbase:${spot.pair}`,
+              label: spot.pair,
+              kind: 'crypto',
+              multiplier: '1',
+              currency: 'USD',
+              provider: 'coinbase',
+              providerId: spot.pair,
+            };
+            livePrice = spot.price;
+            liveSource = 'Coinbase';
+          } else if (sym) {
+            instrument = {
+              id: `crypto:manual:${sym}`,
+              label: sym,
+              kind: 'crypto',
+              multiplier: '1',
+              currency: 'USD',
+              provider: 'manual',
+              providerId: '',
+            };
+            warnings.push(`${sym} was not found on Coinbase; it will need manual pricing.`);
+          } else {
+            missingFields.push('symbol');
+          }
+        }
+        const quantity =
+          t.quantity !== null && t.quantity > 0
+            ? new Decimal(t.quantity).toFixed()
+            : t.stake !== null && t.price !== null && t.price > 0
+              ? new Decimal(t.stake).div(t.price).toDecimalPlaces(8, Decimal.ROUND_DOWN).toFixed()
+              : '';
+        // Never silently guess entry price from live spot when screenshot omitted price (Finding 10).
+        const price =
+          t.price !== null && t.price >= 0
+            ? new Decimal(t.price).toFixed()
+            : t.stake !== null && t.quantity !== null && t.quantity > 0
+              ? new Decimal(t.stake).div(t.quantity).toDecimalPlaces(4).toFixed()
+              : '';
+        if (!quantity) missingFields.push('quantity');
+        if (!price) missingFields.push('price');
+
+        let maxSellQuantity: string | null = null;
+        if (action === 'sell') {
+          const held = context.holdings.find(
+            (h) =>
+              (instrument && h.instrument.id === instrument.id) ||
+              (h.instrument.kind === t.type &&
+                (h.instrument.providerId.toUpperCase() === `${sym}-USD` ||
+                  h.instrument.providerId.toUpperCase() === sym ||
+                  h.instrument.label.toUpperCase() === `${sym}-USD`)),
+          );
+          if (held && new Decimal(held.quantity).gt(0)) {
+            instrument = held.instrument;
+            const heldQty = new Decimal(held.quantity);
+            maxSellQuantity = heldQty.toFixed();
+            if (quantity && new Decimal(quantity).gt(heldQty)) {
+              warnings.push(
+                `You only hold ${heldQty.toFixed()} — reduce the quantity before posting.`,
+              );
+            }
+          } else {
+            maxSellQuantity = '0';
+            warnings.push('No matching open holding found to sell.');
+          }
+        }
+
+        if (isDuplicate(instrument?.id, quantity, action))
+          warnings.push('A trade with the same contract and quantity is already on the tape.');
+
+        const sellExceeded =
+          maxSellQuantity !== null &&
+          (maxSellQuantity === '0' || (!!quantity && new Decimal(quantity).gt(maxSellQuantity)));
+
+        cards.push({
+          id: `card-${idx}`,
+          selected:
+            !alreadyDecided &&
+            !t.bonusBet &&
+            !sellExceeded &&
+            !warnings.some((w) => w.includes('already on the tape')) &&
+            !!instrument &&
+            missingFields.length === 0,
+          action,
+          kind: t.type,
+          platform,
+          bet: null,
+          eventSummary: null,
+          matchQuality: instrument ? 'exact' : 'none',
+          closestNote: null,
+          instrument,
+          quantity,
+          price,
+          fee,
+          leverage: '',
+          stake: t.stake !== null ? String(t.stake) : '',
+          payout: '',
+          odds: '',
+          executedAt,
+          executedLocal,
+          maxSellQuantity,
+          livePrice,
+          liveSource,
+          status: t.status,
+          bonusBet: t.bonusBet,
+          alreadyDecided,
+          warnings,
+          missingFields,
+          legs: [],
+          alternatives: [],
+          prefill: {
+            kind: t.type,
+            symbol: instrument?.providerId || sym,
+            side: action,
+            price,
+            quantity,
+            platform,
+          },
+        });
+        continue;
+      }
+
+      // --- Kalshi predictions, sportsbook single bets, and parlays ---
+      const jobs = kalshiJobsByTrade.get(idx) ?? [];
+      const matchedLegs: MatchedLegResult[] = jobs.map(
+        (j) => j.result ?? emptyLegResult(j.betText, j.alts),
+      );
+      const isParlay = t.type === 'parlay' || matchedLegs.length >= 2;
+
+      // Derive quantity & price (never use betToContracts for a cash-out — cash-outs use the held quantity!).
+      let quantity = '';
+      let price = '';
+      const totalPayout =
+        t.payout !== null && t.payout > 0
+          ? t.payout
+          : t.stake !== null && t.toWin !== null && t.toWin > 0
+            ? Number(new Decimal(t.stake).plus(t.toWin).toFixed(2))
+            : null;
+
+      if (!isCashOut) {
+        if (t.type === 'prediction' && t.quantity !== null && t.quantity > 0 && t.price !== null) {
+          quantity = new Decimal(t.quantity).toFixed();
+          const rawP = new Decimal(t.price);
+          price = (rawP.gt(1) ? rawP.div(100) : rawP).toDecimalPlaces(12).toFixed();
+        } else if (t.stake !== null && t.stake > 0 && (totalPayout !== null || t.odds !== null)) {
+          // Check consistency between payout and odds when both are shown (Finding 8).
+          if (totalPayout !== null && t.odds !== null) {
+            try {
+              const expected = americanOddsPayout(t.stake, t.odds).toNumber();
+              if (Math.abs(totalPayout - expected) > Math.max(0.05, expected * 0.015)) {
+                warnings.push(
+                  `Payout ($${totalPayout.toFixed(2)}) does not match $${t.stake.toFixed(2)} at ${t.odds > 0 ? '+' : ''}${t.odds} (expected ~$${expected.toFixed(2)}). Check whether net winnings were read as total payout.`,
+                );
+              }
+            } catch {
+              // ignore invalid odds value
+            }
+          }
+          try {
+            const sized = betToContracts({ stake: t.stake, payout: totalPayout, odds: t.odds });
+            quantity = sized.quantity;
+            price = sized.price;
+          } catch {
+            warnings.push('Check stake, odds, and payout — they do not match.');
+          }
+        } else if (t.quantity !== null && t.quantity > 0 && t.price !== null) {
+          quantity = new Decimal(t.quantity).toFixed();
+          const rawP = new Decimal(t.price);
+          price = (rawP.gt(1) ? rawP.div(100) : rawP).toDecimalPlaces(12).toFixed();
+        } else if (t.stake !== null && t.stake > 0 && t.price !== null && t.price > 0) {
+          const rawP = new Decimal(t.price);
+          const p = rawP.gt(1) ? rawP.div(100) : rawP;
+          if (p.gt(0) && p.lte(1)) {
+            price = p.toDecimalPlaces(12).toFixed();
+            quantity = new Decimal(t.stake).div(p).toDecimalPlaces(2, Decimal.ROUND_DOWN).toFixed();
+          }
         }
       }
+
+      // Build instrument (ordinary Kalshi contract for single non-tie; leg instrument for parlay or whole-number tie).
+      let instrument: Instrument | null = null;
+      let matchQuality: MatchQuality = 'none';
+      let closestNote: string | null = null;
+      let livePrice: string | null = null;
+      // Always preserve what was read so review cards (whole-number, unmatched, hand-picked) show the real bet!
+      let betNote: string | null = isParlay
+        ? t.exactWording || `${matchedLegs.length}-leg parlay`
+        : matchedLegs[0]?.bet || t.exactWording || null;
+
+      if (matchedLegs.length === 1 && matchedLegs[0].ticker && matchedLegs[0].outcome) {
+        const m = matchedLegs[0];
+        const mTicker = m.ticker!;
+        const mOutcome = m.outcome!;
+        matchQuality = m.matchQuality;
+        closestNote = m.closestNote;
+        livePrice = mOutcome === 'no' ? m.noAsk || m.noBid : m.yesAsk || m.yesBid;
+        if (m.tie) {
+          const stakeBack = price || '0.5';
+          instrument = buildLegInstrument({
+            legs: [
+              {
+                ticker: mTicker,
+                outcome: mOutcome,
+                bet: m.bet,
+                tie: { ticker: m.tie.ticker, outcome: m.tie.outcome },
+              },
+            ],
+            stakeBack,
+            label: `${m.bet} · ${m.title || mTicker}`.slice(0, 140),
+          });
+        } else {
+          instrument = {
+            id: `kalshi:${mTicker}:${mOutcome}`,
+            label: (m.title || mTicker).slice(0, 140),
+            kind: 'prediction',
+            multiplier: '1',
+            currency: 'USD',
+            provider: 'kalshi',
+            providerId: mTicker,
+            outcome: mOutcome,
+          };
+        }
+        if (!isCashOut) {
+          const sideWarn = sideLooksWrong(mOutcome, price, m.yesAsk, m.noAsk);
+          if (sideWarn) warnings.push(sideWarn);
+        }
+        if (m.warningNote) {
+          warnings.push(m.warningNote);
+        } else if (m.ambiguousGame) {
+          warnings.push(
+            'Multiple open games match this bet (no date shown). Confirm the game and date before posting.',
+          );
+        } else if (matchQuality === 'check') {
+          warnings.push(
+            'Could not verify every detail automatically. Check this contract before posting.',
+          );
+        }
+      } else if (matchedLegs.length >= 2 && matchedLegs.every((m) => !!m.ticker && !!m.outcome)) {
+        const legs: KalshiLeg[] = matchedLegs.map((m) => ({
+          ticker: m.ticker!,
+          outcome: m.outcome!,
+          bet: m.bet,
+          ...(m.tie ? { tie: { ticker: m.tie.ticker, outcome: m.tie.outcome } } : {}),
+        }));
+        const distinctKeys = new Set(legs.map((l) => `${l.ticker}:${l.outcome}`));
+        if (distinctKeys.size !== legs.length) {
+          warnings.push(
+            'Two parlay legs matched the same Kalshi contract. Choose another contract.',
+          );
+        }
+        instrument = buildLegInstrument({ legs });
+        const legNotes = [
+          ...new Set(matchedLegs.map((m) => m.warningNote).filter(Boolean)),
+        ] as string[];
+        if (legNotes.length || matchedLegs.some((m) => m.ambiguousGame)) {
+          matchQuality = 'check';
+          if (legNotes.length) {
+            warnings.push(...legNotes);
+          } else {
+            warnings.push(
+              'Multiple open games match one or more legs (no date shown). Confirm the games and dates before posting.',
+            );
+          }
+        } else if (matchedLegs.some((m) => m.matchQuality === 'check')) {
+          matchQuality = 'check';
+          warnings.push(
+            'One or more parlay legs could not be fully verified. Check every leg before posting.',
+          );
+        } else {
+          matchQuality = matchedLegs.some((m) => m.matchQuality === 'closest')
+            ? 'closest'
+            : 'exact';
+        }
+        closestNote =
+          matchedLegs
+            .map((m) => m.closestNote)
+            .filter(Boolean)
+            .join('; ') || null;
+        const legPrices = matchedLegs.map((m) =>
+          m.outcome === 'no' ? m.noAsk || m.noBid : m.yesAsk || m.yesBid,
+        );
+        if (legPrices.every(Boolean)) {
+          livePrice = legPrices
+            .reduce((acc, p) => acc.mul(p!), new Decimal(1))
+            .toDecimalPlaces(4)
+            .toFixed();
+        }
+      } else {
+        matchQuality = 'none';
+        if (!alreadyDecided) missingFields.push('contract');
+        const hadKalshiError = matchedLegs.some((m) => m.kalshiError);
+        warnings.push(
+          hadKalshiError
+            ? 'Could not reach Kalshi right now. Try again in a moment or choose a contract below.'
+            : matchedLegs.length > 1
+              ? 'One or more parlay legs had no matching Kalshi contract. Choose a contract for each leg.'
+              : 'No matching Kalshi contract found. Choose one below or enter by hand.',
+        );
+      }
+
+      // Sells and cash-outs must match an open holding the player holds (Findings 7, 9, 10).
+      let maxSellQuantity: string | null = null;
+      if (action === 'sell') {
+        const legSig = instrument?.legs?.length
+          ? JSON.stringify(canonicalLegs(instrument.legs))
+          : null;
+        const matchingHoldings = context.holdings.filter(
+          (h) =>
+            new Decimal(h.quantity).gt(0) &&
+            ((instrument && h.instrument.id === instrument.id) ||
+              (legSig &&
+                h.instrument.legs?.length &&
+                JSON.stringify(canonicalLegs(h.instrument.legs)) === legSig) ||
+              (matchedLegs.length === 1 &&
+                matchedLegs[0].ticker &&
+                h.instrument.providerId === matchedLegs[0].ticker &&
+                h.instrument.outcome === matchedLegs[0].outcome)),
+        );
+        if (matchingHoldings.length > 1) {
+          warnings.push(
+            'You hold more than one open ticket on these same legs at different entry prices. Check which one you are closing.',
+          );
+        }
+        const held = matchingHoldings[0];
+        if (held) {
+          instrument = held.instrument;
+          const heldQty = new Decimal(held.quantity);
+          maxSellQuantity = heldQty.toFixed();
+          if (isCashOut) {
+            // A full cash-out closes the entire held quantity at cash-out dollars / held contracts!
+            quantity = heldQty.toFixed();
+            const cashOutDollars = t.payout !== null && t.payout > 0 ? t.payout : null;
+            if (cashOutDollars !== null) {
+              const unit = new Decimal(cashOutDollars).div(heldQty);
+              if (unit.gt(1)) {
+                warnings.push(
+                  `Cash-out amount ($${cashOutDollars.toFixed(2)}) exceeds held payout ($${heldQty.toFixed(2)}). Check the amount.`,
+                );
+                price = '';
+              } else {
+                price = unit.toDecimalPlaces(12).toFixed();
+              }
+            }
+          } else {
+            if (!quantity) quantity = heldQty.toFixed();
+            if (new Decimal(quantity).gt(heldQty)) {
+              warnings.push(
+                `You only hold ${heldQty.toFixed()} contracts — reduce the quantity before posting.`,
+              );
+            }
+          }
+        } else {
+          maxSellQuantity = '0';
+          if (isCashOut) {
+            alreadyDecided = true;
+            warnings.push('This bet is already cashed out and does not match an open position.');
+          } else {
+            warnings.push('No matching open holding found to sell.');
+          }
+        }
+      }
+
+      if (!quantity) missingFields.push('quantity');
+      if (!price) missingFields.push('price');
 
       if (isDuplicate(instrument?.id, quantity, action))
         warnings.push('A trade with the same contract and quantity is already on the tape.');
@@ -1494,6 +1764,22 @@ export async function buildReviewCards(
       const sellExceeded =
         maxSellQuantity !== null &&
         (maxSellQuantity === '0' || (!!quantity && new Decimal(quantity).gt(maxSellQuantity)));
+      const hasBlockingWarning = warnings.some(
+        (w) =>
+          w.includes('already on the tape') ||
+          w.includes('No matching open holding') ||
+          w.includes('same Kalshi contract') ||
+          w.includes('You only hold') ||
+          w.includes('does not match') ||
+          w.includes('exceeds held payout') ||
+          w.includes('Could not verify') ||
+          w.includes('could not be fully verified') ||
+          w.includes('Multiple open games') ||
+          w.includes('more than one open ticket') ||
+          w.includes('Slip date (') ||
+          w.includes('partial game list') ||
+          w.includes('Could not reach Kalshi'),
+      );
 
       cards.push({
         id: `card-${idx}`,
@@ -1501,358 +1787,51 @@ export async function buildReviewCards(
           !alreadyDecided &&
           !t.bonusBet &&
           !sellExceeded &&
-          !warnings.some((w) => w.includes('already on the tape')) &&
+          matchQuality !== 'check' &&
+          matchQuality !== 'none' &&
+          !hasBlockingWarning &&
           !!instrument &&
           missingFields.length === 0,
         action,
-        kind: t.type,
+        kind: 'prediction',
         platform,
-        bet: null,
-        eventSummary: null,
-        matchQuality: instrument ? 'exact' : 'none',
-        closestNote: null,
+        bet: betNote,
+        eventSummary: matchedLegs.length === 1 ? matchedLegs[0].eventSummary : null,
+        matchQuality,
+        closestNote,
         instrument,
         quantity,
         price,
         fee,
         leverage: '',
         stake: t.stake !== null ? String(t.stake) : '',
-        payout: '',
-        odds: '',
+        payout: totalPayout !== null ? String(totalPayout) : '',
+        odds: t.odds !== null ? (t.odds > 0 ? `+${t.odds}` : String(t.odds)) : '',
         executedAt,
         executedLocal,
         maxSellQuantity,
         livePrice,
-        liveSource,
+        liveSource: instrument ? 'Kalshi' : null,
         status: t.status,
         bonusBet: t.bonusBet,
         alreadyDecided,
         warnings,
         missingFields,
-        legs: [],
-        alternatives: [],
+        legs: matchedLegs,
+        alternatives: matchedLegs.length === 1 ? matchedLegs[0].alternatives : [],
         prefill: {
-          kind: t.type,
-          symbol: instrument?.providerId || sym,
+          kind: 'prediction',
+          symbol: matchedLegs[0]?.ticker || t.symbol || '',
           side: action,
           price,
           quantity,
           platform,
         },
       });
-      continue;
     }
 
-    // --- Kalshi predictions, sportsbook single bets, and parlays ---
-    const jobs = kalshiJobsByTrade.get(idx) ?? [];
-    const matchedLegs: MatchedLegResult[] = jobs.map(
-      (j) => j.result ?? emptyLegResult(j.betText, j.alts),
-    );
-    const isParlay = t.type === 'parlay' || matchedLegs.length >= 2;
-
-    // Derive quantity & price (never use betToContracts for a cash-out — cash-outs use the held quantity!).
-    let quantity = '';
-    let price = '';
-    const totalPayout =
-      t.payout !== null && t.payout > 0
-        ? t.payout
-        : t.stake !== null && t.toWin !== null && t.toWin > 0
-          ? Number(new Decimal(t.stake).plus(t.toWin).toFixed(2))
-          : null;
-
-    if (!isCashOut) {
-      if (t.type === 'prediction' && t.quantity !== null && t.quantity > 0 && t.price !== null) {
-        quantity = new Decimal(t.quantity).toFixed();
-        const rawP = new Decimal(t.price);
-        price = (rawP.gt(1) ? rawP.div(100) : rawP).toDecimalPlaces(12).toFixed();
-      } else if (t.stake !== null && t.stake > 0 && (totalPayout !== null || t.odds !== null)) {
-        // Check consistency between payout and odds when both are shown (Finding 8).
-        if (totalPayout !== null && t.odds !== null) {
-          try {
-            const expected = americanOddsPayout(t.stake, t.odds).toNumber();
-            if (Math.abs(totalPayout - expected) > Math.max(0.05, expected * 0.015)) {
-              warnings.push(
-                `Payout ($${totalPayout.toFixed(2)}) does not match $${t.stake.toFixed(2)} at ${t.odds > 0 ? '+' : ''}${t.odds} (expected ~$${expected.toFixed(2)}). Check whether net winnings were read as total payout.`,
-              );
-            }
-          } catch {
-            // ignore invalid odds value
-          }
-        }
-        try {
-          const sized = betToContracts({ stake: t.stake, payout: totalPayout, odds: t.odds });
-          quantity = sized.quantity;
-          price = sized.price;
-        } catch {
-          warnings.push('Check stake, odds, and payout — they do not match.');
-        }
-      } else if (t.quantity !== null && t.quantity > 0 && t.price !== null) {
-        quantity = new Decimal(t.quantity).toFixed();
-        const rawP = new Decimal(t.price);
-        price = (rawP.gt(1) ? rawP.div(100) : rawP).toDecimalPlaces(12).toFixed();
-      } else if (t.stake !== null && t.stake > 0 && t.price !== null && t.price > 0) {
-        const rawP = new Decimal(t.price);
-        const p = rawP.gt(1) ? rawP.div(100) : rawP;
-        if (p.gt(0) && p.lte(1)) {
-          price = p.toDecimalPlaces(12).toFixed();
-          quantity = new Decimal(t.stake).div(p).toDecimalPlaces(2, Decimal.ROUND_DOWN).toFixed();
-        }
-      }
-    }
-
-    // Build instrument (ordinary Kalshi contract for single non-tie; leg instrument for parlay or whole-number tie).
-    let instrument: Instrument | null = null;
-    let matchQuality: MatchQuality = 'none';
-    let closestNote: string | null = null;
-    let livePrice: string | null = null;
-    // Always preserve what was read so review cards (whole-number, unmatched, hand-picked) show the real bet!
-    let betNote: string | null = isParlay
-      ? t.exactWording || `${matchedLegs.length}-leg parlay`
-      : matchedLegs[0]?.bet || t.exactWording || null;
-
-    if (matchedLegs.length === 1 && matchedLegs[0].ticker && matchedLegs[0].outcome) {
-      const m = matchedLegs[0];
-      const mTicker = m.ticker!;
-      const mOutcome = m.outcome!;
-      matchQuality = m.matchQuality;
-      closestNote = m.closestNote;
-      livePrice = mOutcome === 'no' ? m.noAsk || m.noBid : m.yesAsk || m.yesBid;
-      if (m.tie) {
-        const stakeBack = price || '0.5';
-        instrument = buildLegInstrument({
-          legs: [
-            {
-              ticker: mTicker,
-              outcome: mOutcome,
-              bet: m.bet,
-              tie: { ticker: m.tie.ticker, outcome: m.tie.outcome },
-            },
-          ],
-          stakeBack,
-          label: `${m.bet} · ${m.title || mTicker}`.slice(0, 140),
-        });
-      } else {
-        instrument = {
-          id: `kalshi:${mTicker}:${mOutcome}`,
-          label: (m.title || mTicker).slice(0, 140),
-          kind: 'prediction',
-          multiplier: '1',
-          currency: 'USD',
-          provider: 'kalshi',
-          providerId: mTicker,
-          outcome: mOutcome,
-        };
-      }
-      if (!isCashOut) {
-        const sideWarn = sideLooksWrong(mOutcome, price, m.yesAsk, m.noAsk);
-        if (sideWarn) warnings.push(sideWarn);
-      }
-      if (m.warningNote) {
-        warnings.push(m.warningNote);
-      } else if (m.ambiguousGame) {
-        warnings.push(
-          'Multiple open games match this bet (no date shown). Confirm the game and date before posting.',
-        );
-      } else if (matchQuality === 'check') {
-        warnings.push(
-          'Could not verify every detail automatically. Check this contract before posting.',
-        );
-      }
-    } else if (matchedLegs.length >= 2 && matchedLegs.every((m) => !!m.ticker && !!m.outcome)) {
-      const legs: KalshiLeg[] = matchedLegs.map((m) => ({
-        ticker: m.ticker!,
-        outcome: m.outcome!,
-        bet: m.bet,
-        ...(m.tie ? { tie: { ticker: m.tie.ticker, outcome: m.tie.outcome } } : {}),
-      }));
-      const distinctKeys = new Set(legs.map((l) => `${l.ticker}:${l.outcome}`));
-      if (distinctKeys.size !== legs.length) {
-        warnings.push('Two parlay legs matched the same Kalshi contract. Choose another contract.');
-      }
-      instrument = buildLegInstrument({ legs });
-      const legNotes = [
-        ...new Set(matchedLegs.map((m) => m.warningNote).filter(Boolean)),
-      ] as string[];
-      if (legNotes.length || matchedLegs.some((m) => m.ambiguousGame)) {
-        matchQuality = 'check';
-        if (legNotes.length) {
-          warnings.push(...legNotes);
-        } else {
-          warnings.push(
-            'Multiple open games match one or more legs (no date shown). Confirm the games and dates before posting.',
-          );
-        }
-      } else if (matchedLegs.some((m) => m.matchQuality === 'check')) {
-        matchQuality = 'check';
-        warnings.push(
-          'One or more parlay legs could not be fully verified. Check every leg before posting.',
-        );
-      } else {
-        matchQuality = matchedLegs.some((m) => m.matchQuality === 'closest') ? 'closest' : 'exact';
-      }
-      closestNote =
-        matchedLegs
-          .map((m) => m.closestNote)
-          .filter(Boolean)
-          .join('; ') || null;
-      const legPrices = matchedLegs.map((m) =>
-        m.outcome === 'no' ? m.noAsk || m.noBid : m.yesAsk || m.yesBid,
-      );
-      if (legPrices.every(Boolean)) {
-        livePrice = legPrices
-          .reduce((acc, p) => acc.mul(p!), new Decimal(1))
-          .toDecimalPlaces(4)
-          .toFixed();
-      }
-    } else {
-      matchQuality = 'none';
-      if (!alreadyDecided) missingFields.push('contract');
-      const hadKalshiError = matchedLegs.some((m) => m.kalshiError);
-      warnings.push(
-        hadKalshiError
-          ? 'Could not reach Kalshi right now. Try again in a moment or choose a contract below.'
-          : matchedLegs.length > 1
-            ? 'One or more parlay legs had no matching Kalshi contract. Choose a contract for each leg.'
-            : 'No matching Kalshi contract found. Choose one below or enter by hand.',
-      );
-    }
-
-    // Sells and cash-outs must match an open holding the player holds (Findings 7, 9, 10).
-    let maxSellQuantity: string | null = null;
-    if (action === 'sell') {
-      const legSig = instrument?.legs?.length
-        ? JSON.stringify(canonicalLegs(instrument.legs))
-        : null;
-      const matchingHoldings = context.holdings.filter(
-        (h) =>
-          new Decimal(h.quantity).gt(0) &&
-          ((instrument && h.instrument.id === instrument.id) ||
-            (legSig &&
-              h.instrument.legs?.length &&
-              JSON.stringify(canonicalLegs(h.instrument.legs)) === legSig) ||
-            (matchedLegs.length === 1 &&
-              matchedLegs[0].ticker &&
-              h.instrument.providerId === matchedLegs[0].ticker &&
-              h.instrument.outcome === matchedLegs[0].outcome)),
-      );
-      if (matchingHoldings.length > 1) {
-        warnings.push(
-          'You hold more than one open ticket on these same legs at different entry prices. Check which one you are closing.',
-        );
-      }
-      const held = matchingHoldings[0];
-      if (held) {
-        instrument = held.instrument;
-        const heldQty = new Decimal(held.quantity);
-        maxSellQuantity = heldQty.toFixed();
-        if (isCashOut) {
-          // A full cash-out closes the entire held quantity at cash-out dollars / held contracts!
-          quantity = heldQty.toFixed();
-          const cashOutDollars = t.payout !== null && t.payout > 0 ? t.payout : null;
-          if (cashOutDollars !== null) {
-            const unit = new Decimal(cashOutDollars).div(heldQty);
-            if (unit.gt(1)) {
-              warnings.push(
-                `Cash-out amount ($${cashOutDollars.toFixed(2)}) exceeds held payout ($${heldQty.toFixed(2)}). Check the amount.`,
-              );
-              price = '';
-            } else {
-              price = unit.toDecimalPlaces(12).toFixed();
-            }
-          }
-        } else {
-          if (!quantity) quantity = heldQty.toFixed();
-          if (new Decimal(quantity).gt(heldQty)) {
-            warnings.push(
-              `You only hold ${heldQty.toFixed()} contracts — reduce the quantity before posting.`,
-            );
-          }
-        }
-      } else {
-        maxSellQuantity = '0';
-        if (isCashOut) {
-          alreadyDecided = true;
-          warnings.push('This bet is already cashed out and does not match an open position.');
-        } else {
-          warnings.push('No matching open holding found to sell.');
-        }
-      }
-    }
-
-    if (!quantity) missingFields.push('quantity');
-    if (!price) missingFields.push('price');
-
-    if (isDuplicate(instrument?.id, quantity, action))
-      warnings.push('A trade with the same contract and quantity is already on the tape.');
-
-    const sellExceeded =
-      maxSellQuantity !== null &&
-      (maxSellQuantity === '0' || (!!quantity && new Decimal(quantity).gt(maxSellQuantity)));
-    const hasBlockingWarning = warnings.some(
-      (w) =>
-        w.includes('already on the tape') ||
-        w.includes('No matching open holding') ||
-        w.includes('same Kalshi contract') ||
-        w.includes('You only hold') ||
-        w.includes('does not match') ||
-        w.includes('exceeds held payout') ||
-        w.includes('Could not verify') ||
-        w.includes('could not be fully verified') ||
-        w.includes('Multiple open games') ||
-        w.includes('more than one open ticket') ||
-        w.includes('Slip date (') ||
-        w.includes('partial game list') ||
-        w.includes('Could not reach Kalshi'),
-    );
-
-    cards.push({
-      id: `card-${idx}`,
-      selected:
-        !alreadyDecided &&
-        !t.bonusBet &&
-        !sellExceeded &&
-        matchQuality !== 'check' &&
-        matchQuality !== 'none' &&
-        !hasBlockingWarning &&
-        !!instrument &&
-        missingFields.length === 0,
-      action,
-      kind: 'prediction',
-      platform,
-      bet: betNote,
-      eventSummary: matchedLegs.length === 1 ? matchedLegs[0].eventSummary : null,
-      matchQuality,
-      closestNote,
-      instrument,
-      quantity,
-      price,
-      fee,
-      leverage: '',
-      stake: t.stake !== null ? String(t.stake) : '',
-      payout: totalPayout !== null ? String(totalPayout) : '',
-      odds: t.odds !== null ? (t.odds > 0 ? `+${t.odds}` : String(t.odds)) : '',
-      executedAt,
-      executedLocal,
-      maxSellQuantity,
-      livePrice,
-      liveSource: instrument ? 'Kalshi' : null,
-      status: t.status,
-      bonusBet: t.bonusBet,
-      alreadyDecided,
-      warnings,
-      missingFields,
-      legs: matchedLegs,
-      alternatives: matchedLegs.length === 1 ? matchedLegs[0].alternatives : [],
-      prefill: {
-        kind: 'prediction',
-        symbol: matchedLegs[0]?.ticker || t.symbol || '',
-        side: action,
-        price,
-        quantity,
-        platform,
-      },
-    });
+    return cards;
+  } finally {
+    clearTimeout(deadlineTimer);
   }
-
-  return cards;
 }
