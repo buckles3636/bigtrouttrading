@@ -1,19 +1,27 @@
 import type { Pool } from 'pg';
 import { z } from 'zod';
-import { betLabel } from './bet-names.ts';
+import { betLabel, contractSideName } from './bet-names.ts';
 import type { PublicCorrection } from './public-corrections.ts';
 import type { TradeValue, Settlement, Position } from './ledger.ts';
 
 import type { KalshiLeg } from '../shared/instruments.ts';
 
-function publicLegs(i: any): { legs?: KalshiLeg[]; stakeBack?: string } {
+type PublicLeg = KalshiLeg & { follows: string; tieFollows?: string };
+
+function publicLegs(i: any): { legs?: PublicLeg[]; stakeBack?: string } {
   if (!i.legs?.length) return {};
   return {
     legs: i.legs.map((l: any) => ({
       ticker: l.ticker,
       outcome: l.outcome,
       ...(l.bet ? { bet: l.bet } : {}),
-      ...(l.tie ? { tie: { ticker: l.tie.ticker, outcome: l.tie.outcome } } : {}),
+      follows: l.follows ?? contractSideName(l.ticker, l.outcome),
+      ...(l.tie
+        ? {
+            tie: { ticker: l.tie.ticker, outcome: l.tie.outcome },
+            tieFollows: l.tieFollows ?? contractSideName(l.tie.ticker, l.tie.outcome),
+          }
+        : {}),
     })),
     ...(i.stakeBack ? { stakeBack: i.stakeBack } : {}),
   };

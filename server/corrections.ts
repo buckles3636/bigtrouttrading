@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import Decimal from 'decimal.js';
 import type pg from 'pg';
 import { z } from 'zod';
+import { canonicalLegs } from '../shared/instruments.ts';
 import { groupEvents } from './board.ts';
 import { config } from './config.ts';
 import { db, events, quotes, transaction } from './db.ts';
@@ -84,6 +85,7 @@ async function original(entryId: string) {
 /** Refuses what no ledger state could make right, before any lock is taken. */
 async function checkRequest(change: Correction) {
   const target = change.action === 'create' ? null : await original(change.entryId);
+  const userId = target?.userId ?? (change as Extract<Correction, { action: 'create' }>).userId;
   if (target?.data.type === 'initial')
     throw new HttpError(403, 'The starting stake cannot be changed or removed');
   if (change.action !== 'delete') {
@@ -92,18 +94,35 @@ async function checkRequest(change: Correction) {
       throw new HttpError(403, 'The starting stake is recorded when a player joins');
     if (target && target.data.type !== data.type)
       throw new HttpError(400, 'Remove this entry and add a new one to change its type');
-    if (data.type === 'trade')
-      await checkTrade(data, {
-        knownInstrument:
+    if (data.type === 'trade') {
+      let knownInstrument =
+        target?.data.type === 'trade' &&
+        instrumentKey(target.data.instrument) === instrumentKey(data.instrument);
+      // Allow editing a whole-line buy's price (which updates stakeBack + ID) or adding a closing sale
+      // for a leg-based position already in this player's ledger, even after contracts decide.
+      if (!knownInstrument && data.instrument.legs?.length) {
+        const legSig = JSON.stringify(canonicalLegs(data.instrument.legs));
+        if (
           target?.data.type === 'trade' &&
-          instrumentKey(target.data.instrument) === instrumentKey(data.instrument),
-      });
-    else if (change.action === 'create') {
+          target.data.instrument.legs?.length &&
+          JSON.stringify(canonicalLegs(target.data.instrument.legs)) === legSig
+        ) {
+          knownInstrument = true;
+        } else if (change.action === 'create') {
+          const own = await events(db, userId);
+          knownInstrument = own.some(
+            (e) =>
+              !e.voidedAt && e.data.type === 'trade' && e.data.instrument.id === data.instrument.id,
+          );
+        }
+      }
+      await checkTrade(data, { knownInstrument });
+    } else if (change.action === 'create') {
       if (!change.at) throw new HttpError(400, 'Enter when this happened');
       checkTime(change.at);
     }
   }
-  return target?.userId ?? (change as Extract<Correction, { action: 'create' }>).userId;
+  return userId;
 }
 
 function standing(userId: string, all: Event[], marks: Record<string, Quote>, own?: Portfolio) {
@@ -324,6 +343,17 @@ async function apply(
   let after: Portfolio, settled: Portfolio;
   try {
     settled = calculate(own, config.terms, marks);
+    if (
+      change.action !== 'delete' &&
+      change.data.type === 'trade' &&
+      change.data.instrument.legs?.length
+    ) {
+      const targetId = change.data.instrument.id;
+      const neg = settled.holdings.find(
+        (h) => h.instrument.id === targetId && new Decimal(h.quantity).lt(0),
+      );
+      if (neg) throw new Error('Cannot sell more of a leg-based position than held');
+    }
     after = await automaticRebuy(client, userId, own, marks);
   } catch (error) {
     throw new HttpError(

@@ -20,7 +20,14 @@ export type Leg = {
   tie?: { market: string; event: string; side: 'yes' | 'no'; chance: number };
 };
 /** `paid` is what a YES contract pays once that is known. */
-export type Contract = { endsAt: number; legs: Leg[]; paid: number | null; stakeBack?: number };
+export type Contract = {
+  endsAt: number;
+  legs: Leg[];
+  paid: number | null;
+  stakeBack?: number;
+  /** True when a leg tied or settled at a fair value so an admin must set the payout. */
+  needsAdmin?: boolean;
+};
 type Schedule = { end: string; resultsUntil: string };
 
 /** The moment after which nothing more is priced or settled. */
@@ -33,6 +40,8 @@ const number = (v: unknown) =>
   typeof v === 'string' && /^\d+(\.\d+)?$/.test(v) && Number(v) <= 1 ? Number(v) : undefined;
 export function marketChance(m: any): number {
   if (m.result === 'yes' || m.result === 'no') return m.result === 'yes' ? 1 : 0;
+  const fair = m.status === 'finalized' ? number(m.settlement_value_dollars) : undefined;
+  if (fair !== undefined) return fair;
   const bid = number(m.yes_bid_dollars),
     ask = number(m.yes_ask_dollars);
   // An empty book reads 0 to 1 and says nothing.
@@ -119,7 +128,48 @@ export async function loadInstrumentContract(
     ...[...fetched.values()].map((m) => Date.parse(m.expected_expiration_time)),
   );
   const stakeBack = instrument.stakeBack ? Number(instrument.stakeBack) : undefined;
-  return { endsAt, legs, paid: null, ...(stakeBack !== undefined ? { stakeBack } : {}) };
+  const isFair = (m: any) => {
+    const f = m?.status === 'finalized' ? number(m.settlement_value_dollars) : undefined;
+    return f !== undefined && f > 0 && f < 1;
+  };
+  const finalResult = (m: any): 'yes' | 'no' | null =>
+    m?.status === 'finalized' && (m.result === 'yes' || m.result === 'no') ? m.result : null;
+
+  let paid: number | null = null;
+  let needsAdmin = false;
+  const singleTie = instrument.legs.length === 1 ? instrument.legs[0].tie : undefined;
+  if (singleTie && stakeBack !== undefined) {
+    const l = instrument.legs[0];
+    const m = fetched.get(l.ticker);
+    const t = fetched.get(singleTie.ticker);
+    if (isFair(m) || isFair(t)) needsAdmin = true;
+    else if (finalResult(m) === l.outcome) paid = 1;
+    else if (finalResult(m) !== null && finalResult(t) !== null)
+      paid = finalResult(t) === singleTie.outcome ? stakeBack : 0;
+  } else {
+    const legStates = instrument.legs.map((l) => {
+      const m = fetched.get(l.ticker);
+      const t = l.tie ? fetched.get(l.tie.ticker) : undefined;
+      const mr = finalResult(m);
+      const tr = t ? finalResult(t) : null;
+      const fair = isFair(m) || (t ? isFair(t) : false);
+      const lost =
+        mr !== null && mr !== l.outcome && (!l.tie || (tr !== null && tr !== l.tie.outcome));
+      const tied = !!l.tie && mr !== null && mr !== l.outcome && tr === l.tie.outcome;
+      const won = mr === l.outcome;
+      return { fair, lost, tied, won };
+    });
+    if (legStates.some((s) => s.lost)) paid = 0;
+    else if (legStates.some((s) => s.fair || s.tied)) needsAdmin = true;
+    else if (legStates.every((s) => s.won)) paid = 1;
+  }
+  return {
+    endsAt,
+    legs,
+    paid,
+    ...(stakeBack !== undefined ? { stakeBack } : {}),
+    ...(needsAdmin ? { needsAdmin: true } : {}),
+  };
 }
 /** Whether a bet counts at its result instead of its price at the end. */
 export const countsAtResult = (contract: Contract, schedule: Schedule = config.schedule) =>
@@ -134,27 +184,34 @@ type Results = Map<string, boolean>;
 function resultGroups(contenders: Contender[], exclusive: (event: string) => boolean) {
   const events = new Map<string, Map<string, number>>();
   const tieNeighbors = new Map<string, Set<string>>();
+  // Directed containment edges: broader market -> narrower market (narrower YES implies broader YES).
+  const narrowerOf = new Map<string, Set<string>>();
   const addMarket = (event: string, market: string, chance: number) => {
     const markets = events.get(event) ?? new Map<string, number>();
     events.set(event, markets.set(market, chance));
   };
-  const link = (a: string, b: string) => {
-    (tieNeighbors.get(a) ?? tieNeighbors.set(a, new Set()).get(a)!).add(b);
-    (tieNeighbors.get(b) ?? tieNeighbors.set(b, new Set()).get(b)!).add(a);
+  const link = (broader: string, narrower: string) => {
+    (tieNeighbors.get(broader) ?? tieNeighbors.set(broader, new Set()).get(broader)!).add(narrower);
+    (tieNeighbors.get(narrower) ?? tieNeighbors.set(narrower, new Set()).get(narrower)!).add(
+      broader,
+    );
+    (narrowerOf.get(broader) ?? narrowerOf.set(broader, new Set()).get(broader)!).add(narrower);
   };
   for (const { bets } of contenders)
     for (const { contract } of bets)
-      if (contract.paid === null)
+      if (contract.paid === null && !contract.needsAdmin)
         for (const leg of contract.legs) {
           addMarket(leg.event, leg.market, leg.chance);
           if (leg.tie) {
             addMarket(leg.tie.event, leg.tie.market, leg.tie.chance);
-            link(leg.market, leg.tie.market);
+            // YES (over 3.5, tie over 2.5): tie is broader than main. NO (over 2.5, tie over 3.5): main is broader than tie.
+            if (leg.side === 'yes') link(leg.tie.market, leg.market);
+            else link(leg.market, leg.tie.market);
           }
         }
   const groups: { chance: number; wins: [string, boolean][] }[][] = [];
   const handled = new Set<string>();
-  // Markets coupled by whole-number tie lines form a monotonic chain: higher chance implies lower chance.
+  // Markets coupled by whole-number tie lines form a monotonic chain ordered by line containment (broadest first).
   for (const [start] of tieNeighbors) {
     if (handled.has(start)) continue;
     const component: string[] = [];
@@ -173,9 +230,29 @@ function resultGroups(contenders: Contender[], exclusive: (event: string) => boo
       for (const markets of events.values()) if (markets.has(m)) return markets.get(m)!;
       return 0.5;
     };
-    const ordered = component
-      .map((m): [string, number] => [m, chanceOf(m)])
-      .sort((a, b) => b[1] - a[1]);
+    // Topological sort by containment edges (broader -> narrower), breaking ties by chance descending.
+    const inDegree = new Map(component.map((m) => [m, 0]));
+    for (const u of component)
+      for (const v of narrowerOf.get(u) ?? [])
+        if (inDegree.has(v)) inDegree.set(v, inDegree.get(v)! + 1);
+    const ready = component.filter((m) => inDegree.get(m) === 0);
+    const sortedNames: string[] = [];
+    while (ready.length) {
+      ready.sort((a, b) => chanceOf(b) - chanceOf(a));
+      const u = ready.shift()!;
+      sortedNames.push(u);
+      for (const v of narrowerOf.get(u) ?? []) {
+        if (!inDegree.has(v)) continue;
+        const d = inDegree.get(v)! - 1;
+        inDegree.set(v, d);
+        if (d === 0) ready.push(v);
+      }
+    }
+    for (const m of component) if (!sortedNames.includes(m)) sortedNames.push(m);
+    // Enforce non-increasing probabilities along the containment chain so crossed mids never invent impossible states.
+    const mono = sortedNames.map(chanceOf);
+    for (let i = mono.length - 2; i >= 0; i--) mono[i] = Math.max(mono[i], mono[i + 1]);
+    const ordered = sortedNames.map((m, i): [string, number] => [m, mono[i]]);
     const outcomes: { chance: number; wins: [string, boolean][] }[] = [];
     outcomes.push({
       chance: Math.max(0, 1 - ordered[0][1]),
@@ -355,7 +432,8 @@ export function publicChances(
     const bets: Bet[] = [];
     for (const { instrument: i, quantity, value } of p.holdings) {
       const contract = i.provider === 'kalshi' ? contracts.get(i.providerId) : undefined;
-      if (!waiting || !contract || !countsAtResult(contract, schedule)) continue;
+      if (!waiting || !contract || contract.needsAdmin || !countsAtResult(contract, schedule))
+        continue;
       settledProfit -= Number(value);
       bets.push({ quantity: Number(quantity), no: i.outcome === 'no', contract });
       const yes =

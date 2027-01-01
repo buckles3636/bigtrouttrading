@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import Decimal from 'decimal.js';
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
@@ -39,6 +40,18 @@ async function publishEntry(client: pg.PoolClient, userId: string, requestId: st
   if (!isPlayer(own)) throw new HttpError(403, 'This account does not take part');
   const marks = await quotes(client);
   await automaticRebuy(client, userId, own, marks);
+  if (data.type === 'trade' && data.instrument.legs?.length) {
+    const qty = new Decimal(data.quantity);
+    if (qty.lt(0)) {
+      const held = new Decimal(
+        calculate(own, config.terms, marks).holdings.find(
+          (h) => h.instrument.id === data.instrument.id,
+        )?.quantity ?? 0,
+      );
+      if (held.lte(0) || qty.abs().gt(held))
+        throw new HttpError(400, 'Cannot sell more of a leg-based position than you hold');
+    }
+  }
   try {
     checkLeverageLimit(own, data, marks);
     const pending = { id: 'pending', userId, publishedAt: new Date().toISOString(), data };
@@ -98,14 +111,18 @@ export function tradeRoutes(app: FastifyInstance) {
       throw new HttpError(403, 'Starting capital is recorded during enrollment');
     if (data.type === 'trade') {
       // Closing an already-held leg-based position (e.g. cashing out after one leg finishes)
-      // skips the live "no leg decided" check.
+      // skips the live "no leg decided" check; publishEntry re-verifies the held amount under the lock.
       let knownInstrument = false;
-      if (data.instrument.legs?.length && Number(data.quantity) < 0) {
+      if (data.instrument.legs?.length && new Decimal(data.quantity).lt(0)) {
         const own = await events(db, user.id);
-        const current = calculate(own, config.terms, await quotes(db));
-        knownInstrument = current.holdings.some(
-          (h) => h.instrument.id === data.instrument.id && Number(h.quantity) > 0,
+        const held = new Decimal(
+          calculate(own, config.terms, await quotes(db)).holdings.find(
+            (h) => h.instrument.id === data.instrument.id,
+          )?.quantity ?? 0,
         );
+        if (held.lte(0) || new Decimal(data.quantity).abs().gt(held))
+          throw new HttpError(400, 'Cannot sell more of a leg-based position than you hold');
+        knownInstrument = true;
       }
       await checkTrade(data, { knownInstrument });
     }

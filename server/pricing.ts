@@ -147,14 +147,13 @@ async function quoteLegInstrument(
         return { price: tie.won ? sb.toFixed() : '0', source: 'Kalshi settlement' };
       if (tie.state === 'settling')
         return { price: tie.won ? sb.toFixed() : '0', source: 'Kalshi result (settling)' };
-      const value = Decimal.min(1, Decimal.max(0, sb.mul(tie.bid)));
-      return { price: value.toFixed(4), source: 'Kalshi line legs (bid)' };
+      // Once main has lost, only the tie contract's posted result counts; never read an empty book as 0.
+      throw new Error('Kalshi tie contract still open, awaiting result');
     }
     if (main.state === 'settling' && !main.won) {
       if (tie.state === 'final' || tie.state === 'settling')
         return { price: tie.won ? sb.toFixed() : '0', source: 'Kalshi result (settling)' };
-      const value = Decimal.min(1, Decimal.max(0, sb.mul(tie.bid)));
-      return { price: value.toFixed(4), source: 'Kalshi line legs (bid)' };
+      throw new Error('Kalshi tie contract still open, awaiting result');
     }
     if (main.state !== 'open') throw new Error('Unexpected Kalshi line state');
     const pMain = main.bid;
@@ -163,7 +162,7 @@ async function quoteLegInstrument(
       1,
       Decimal.max(0, pMain.plus(sb.mul(Decimal.max(0, pTie.minus(pMain))))),
     );
-    return { price: value.toFixed(4), source: 'Kalshi line legs (bid)' };
+    return { price: value.toDecimalPlaces(12).toFixed(), source: 'Kalshi line legs (bid)' };
   }
 
   // Parlay (2 to 20 legs): fetch each leg, check definitive loss first, then admin-review cases, then win/live.
@@ -233,7 +232,7 @@ async function quoteLegInstrument(
     else if (main.state === 'final' || main.state === 'settling') product = product.mul(main.value);
   }
   return {
-    price: Decimal.min(1, Decimal.max(0, product)).toFixed(4),
+    price: Decimal.min(1, Decimal.max(0, product)).toDecimalPlaces(12).toFixed(),
     source: 'Kalshi parlay legs (bid)',
   };
 }

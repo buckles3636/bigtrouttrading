@@ -1,3 +1,4 @@
+import type { KalshiLeg } from '../shared/instruments.ts';
 import { config } from './config.ts';
 import type { Event, Instrument } from './ledger.ts';
 // Readable names for Kalshi contracts, applied only to what the site displays. Recorded trades keep their ticker.
@@ -29,21 +30,24 @@ export function describeBet(market: any, event: any): Name | null {
     };
   return { bet: title.replace(/^will\b/i, 'Will'), event: clean(event?.title) };
 }
+export function contractSideName(ticker: string, outcome: 'yes' | 'no') {
+  const n = names.get(ticker);
+  if (!n) return outcome === 'no' ? `NO: ${ticker}` : ticker;
+  return `${outcome === 'no' ? 'NO: ' : ''}${n.bet}`;
+}
+export function formatLegDisplay(leg: KalshiLeg) {
+  const contract = contractSideName(leg.ticker, leg.outcome);
+  if (!leg.bet) return contract;
+  if (leg.bet.trim().toLowerCase() === contract.trim().toLowerCase()) return contract;
+  return `Bet: ${leg.bet} · follows: ${contract}`;
+}
 export function betLabel(
   i: Pick<Instrument, 'provider' | 'providerId' | 'outcome' | 'label' | 'legs'>,
 ) {
   if (i.provider !== 'kalshi') return i.label;
   if (i.legs?.length) {
-    // Keep readable recorded labels when every leg already carries its own bet text.
-    if (i.legs.every((l) => l.bet) && !/^LEGS-[a-f0-9]+$/i.test(i.label)) return i.label;
-    const parts = i.legs.map((l) => {
-      if (l.bet) return l.bet;
-      const n = names.get(l.ticker);
-      if (!n) return l.outcome === 'no' ? `NOT ${l.ticker}` : l.ticker;
-      return `${l.outcome === 'no' ? 'NOT ' : ''}${n.bet}`;
-    });
-    const raw = parts.length === 1 ? parts[0] : `Parlay: ${parts.join(' + ')}`;
-    return raw.length > 200 ? raw.slice(0, 197) + '...' : raw;
+    const parts = i.legs.map(formatLegDisplay);
+    return parts.length === 1 ? parts[0] : `Parlay: ${parts.join(' + ')}`;
   }
   const n = names.get(i.providerId);
   if (!n) return i.label;
@@ -52,16 +56,21 @@ export function betLabel(
 export function withBetNames<T extends Event>(events: T[]): T[] {
   return events.map((e) => {
     if (e.data.type !== 'trade' || e.data.instrument.provider !== 'kalshi') return e;
-    const next = betLabel(e.data.instrument);
-    return next !== e.data.instrument.label
-      ? {
-          ...e,
-          data: {
-            ...e.data,
-            instrument: { ...e.data.instrument, label: next },
-          },
-        }
-      : e;
+    const i = e.data.instrument;
+    const next = betLabel(i);
+    const legs = i.legs?.map((l) => ({
+      ...l,
+      follows: contractSideName(l.ticker, l.outcome),
+      ...(l.tie ? { tieFollows: contractSideName(l.tie.ticker, l.tie.outcome) } : {}),
+    }));
+    if (next === i.label && !legs) return e;
+    return {
+      ...e,
+      data: {
+        ...e.data,
+        instrument: { ...i, label: next, ...(legs ? { legs } : {}) },
+      },
+    };
   });
 }
 // Runs in the background: pages show the ticker until a name arrives and never wait for Kalshi.
@@ -71,7 +80,10 @@ export function loadBetNames(events: Event[], request: typeof fetch = fetch, now
     ...new Set(
       events.flatMap((e) => {
         if (e.data.type !== 'trade' || e.data.instrument.provider !== 'kalshi') return [];
-        if (e.data.instrument.legs?.length) return e.data.instrument.legs.map((l) => l.ticker);
+        if (e.data.instrument.legs?.length)
+          return e.data.instrument.legs.flatMap((l) =>
+            l.tie ? [l.ticker, l.tie.ticker] : [l.ticker],
+          );
         return [e.data.instrument.providerId];
       }),
     ),

@@ -51,9 +51,23 @@ export function ClosePosition({
     setBusy(true);
     setError('');
     try {
+      const cleanInstrument = {
+        ...i,
+        label: String(i.label || '').slice(0, 140),
+        ...(i.legs?.length
+          ? {
+              legs: i.legs.map(({ ticker, outcome, bet, tie }: any) => ({
+                ticker,
+                outcome,
+                ...(bet ? { bet } : {}),
+                ...(tie ? { tie: { ticker: tie.ticker, outcome: tie.outcome } } : {}),
+              })),
+            }
+          : {}),
+      };
       await publish(api, base, {
         type: 'trade',
-        instrument: i,
+        instrument: cleanInstrument,
         quantity: closingQuantity(holding.quantity, quantity),
         price: parsePrice(price, i.kind),
         platform: platform.trim(),

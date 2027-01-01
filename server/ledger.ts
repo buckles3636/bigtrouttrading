@@ -1,7 +1,49 @@
+import { createHash } from 'node:crypto';
 import Decimal from 'decimal.js';
 import { z } from 'zod';
 import type { Terms } from '../shared/competition.ts';
-import { canonicalLegs, legInstrumentId, legProviderId } from '../shared/instruments.ts';
+import { canonicalLegs, defaultLegLabel, type KalshiLeg } from '../shared/instruments.ts';
+
+export function legsHash(legs: readonly KalshiLeg[], stakeBack?: string): string {
+  const payload = JSON.stringify({
+    legs: canonicalLegs(legs),
+    stakeBack: stakeBack ? new Decimal(stakeBack).toFixed() : null,
+  });
+  return createHash('sha256').update(payload).digest('hex').slice(0, 16);
+}
+
+export const legInstrumentId = (legs: readonly KalshiLeg[], stakeBack?: string) =>
+  `kalshi:legs:${legsHash(legs, stakeBack)}`;
+
+export const legProviderId = (legs: readonly KalshiLeg[], stakeBack?: string) =>
+  `LEGS-${legsHash(legs, stakeBack)}`;
+
+export function buildLegInstrument(options: {
+  legs: KalshiLeg[];
+  stakeBack?: string;
+  label?: string;
+}) {
+  const legs = options.legs.map((l) => ({
+    ticker: l.ticker.toUpperCase(),
+    outcome: l.outcome,
+    ...(l.bet ? { bet: l.bet.trim().slice(0, 140) } : {}),
+    ...(l.tie ? { tie: { ticker: l.tie.ticker.toUpperCase(), outcome: l.tie.outcome } } : {}),
+  }));
+  const stakeBack = options.stakeBack ? new Decimal(options.stakeBack).toFixed() : undefined;
+  const label = (options.label?.trim() || defaultLegLabel(legs)).slice(0, 140);
+  return {
+    id: legInstrumentId(legs, stakeBack),
+    label,
+    kind: 'prediction' as const,
+    multiplier: '1',
+    currency: 'USD' as const,
+    provider: 'kalshi' as const,
+    providerId: legProviderId(legs, stakeBack),
+    legs,
+    ...(stakeBack ? { stakeBack } : {}),
+  };
+}
+
 const decimal = z.string().regex(/^-?\d{1,18}(\.\d{1,12})?$/);
 const positive = decimal.refine((x) => new Decimal(x).gt(0), 'Must be positive');
 const nonnegative = decimal.refine((x) => new Decimal(x).gte(0), 'Must not be negative');
@@ -30,7 +72,7 @@ export const kalshiLegSchema = z
   });
 export const instrumentSchema = z
   .object({
-    id: z.string().min(1).max(180),
+    id: z.string().min(1).max(180).optional(),
     label: z.string().min(1).max(140),
     kind: z.enum(['stock', 'etf', 'option', 'crypto', 'prediction', 'custom', 'perp']),
     multiplier: positive.default('1'),
@@ -50,7 +92,7 @@ export const instrumentSchema = z
   })
   .superRefine((v, c) => {
     // A Kalshi link saved as a manual item never gets a price or settlement, which blanks the player's whole total.
-    if (v.provider === 'manual' && /kalshi\.com/i.test(v.id + ' ' + v.label))
+    if (v.provider === 'manual' && /kalshi\.com/i.test((v.id ?? '') + ' ' + v.label))
       c.addIssue({
         code: 'custom',
         message:
@@ -79,17 +121,30 @@ export const instrumentSchema = z
       } else if (v.stakeBack) {
         c.addIssue({ code: 'custom', message: 'stakeBack applies only to single whole-line bets' });
       }
-      if (v.id !== legInstrumentId(v.legs!, v.stakeBack))
+      const expectedId = legInstrumentId(v.legs!, v.stakeBack);
+      const expectedProviderId = legProviderId(v.legs!, v.stakeBack);
+      if (v.id && v.id !== expectedId)
         c.addIssue({
           code: 'custom',
           message: 'Leg-based instrument ID does not match its terms',
         });
-      if (v.providerId !== legProviderId(v.legs!, v.stakeBack))
+      if (v.providerId && v.providerId !== expectedProviderId)
         c.addIssue({
           code: 'custom',
           message: 'Leg-based providerId does not match its terms',
         });
     } else {
+      if (!v.id) c.addIssue({ code: 'custom', message: 'Instrument ID is required' });
+      if (v.id?.startsWith('kalshi:legs:'))
+        c.addIssue({
+          code: 'custom',
+          message: 'kalshi:legs: IDs are reserved for leg-based positions',
+        });
+      if (/^LEGS-/i.test(v.providerId))
+        c.addIssue({
+          code: 'custom',
+          message: 'LEGS- provider IDs are reserved for leg-based positions',
+        });
       if (v.stakeBack)
         c.addIssue({ code: 'custom', message: 'stakeBack requires a whole-line tie leg' });
       if (v.kind === 'prediction' && !v.outcome)
@@ -105,6 +160,7 @@ export const instrumentSchema = z
       });
     if (
       v.provider === 'kalshi' &&
+      !hasLegs &&
       (v.kind !== 'prediction' || !/^[A-Za-z0-9_-]{1,140}$/.test(v.providerId))
     )
       c.addIssue({ code: 'custom', message: 'Kalshi requires an exact contract ticker' });
@@ -144,6 +200,23 @@ export const instrumentSchema = z
         code: 'custom',
         message: 'Only options use a contract multiplier in this release',
       });
+  })
+  .transform((v) => {
+    if (!v.legs?.length) return { ...v, id: v.id! };
+    const legs = v.legs.map((l) => ({
+      ticker: l.ticker.toUpperCase(),
+      outcome: l.outcome,
+      ...(l.bet ? { bet: l.bet } : {}),
+      ...(l.tie ? { tie: { ticker: l.tie.ticker.toUpperCase(), outcome: l.tie.outcome } } : {}),
+    }));
+    const stakeBack = v.stakeBack ? new Decimal(v.stakeBack).toFixed() : undefined;
+    return {
+      ...v,
+      id: legInstrumentId(legs, stakeBack),
+      providerId: legProviderId(legs, stakeBack),
+      legs,
+      ...(stakeBack ? { stakeBack } : {}),
+    };
   });
 export const eventSchema = z.discriminatedUnion('type', [
   z.object({

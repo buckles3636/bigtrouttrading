@@ -1,20 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import Decimal from 'decimal.js';
-import {
-  buildLegInstrument,
-  legInstrumentId,
-  legProviderId,
-  type KalshiLeg,
-} from '../shared/instruments.ts';
+import { canonicalLegs, type KalshiLeg } from '../shared/instruments.ts';
 import { americanOddsPayout, betToContracts } from '../shared/trade-entry.ts';
 import { betLabel, loadBetNames, withBetNames } from '../server/bet-names.ts';
 import { checkTrade } from '../server/entries.ts';
 import { validateKalshiLegs } from '../server/kalshi.ts';
 import {
+  buildLegInstrument,
   calculate,
   eventSchema,
   instrumentKey,
+  legInstrumentId,
+  legProviderId,
   positionBook,
   tradeBook,
   type Event,
@@ -26,6 +24,7 @@ import { publicTrade } from '../server/public-profile.ts';
 import {
   countsAtResult,
   loadInstrumentContract,
+  marketChance,
   publicChances,
   refreshContracts,
   winChances,
@@ -46,30 +45,25 @@ const ev = (data: Event['data'], userId = 'u'): Event => ({
 const start = ev({ type: 'initial', amount: '100', note: '' });
 
 test('American odds convert to contracts in both directions so cost matches stake and win pays payout', () => {
-  // Negative odds: $50 at -110 pays $95.45 -> 95.45 contracts at 0.523834468308
   assert.equal(americanOddsPayout('50', '-110').toFixed(2), '95.45');
   const neg = betToContracts({ stake: '50', odds: '-110' });
   assert.equal(neg.quantity, '95.45');
   assert.equal(neg.payout, '95.45');
   assert.equal(new Decimal(neg.quantity).mul(neg.price).toFixed(2), '50.00');
 
-  // Positive odds: $40 at +150 pays $100.00 -> 100 contracts at 0.4
   assert.equal(americanOddsPayout('40', '+150').toFixed(2), '100.00');
   const pos = betToContracts({ stake: '40', odds: '+150' });
   assert.equal(pos.quantity, '100');
   assert.equal(pos.price, '0.4');
   assert.equal(new Decimal(pos.quantity).mul(pos.price).toFixed(2), '40.00');
 
-  // Even money in both signs
   assert.equal(betToContracts({ stake: '25', odds: '+100' }).price, '0.5');
   assert.equal(betToContracts({ stake: '25', odds: '-100' }).price, '0.5');
 
-  // Explicit payout takes precedence
   const explicit = betToContracts({ stake: '30', payout: '77.50', odds: '+150' });
   assert.equal(explicit.quantity, '77.5');
   assert.equal(new Decimal(explicit.quantity).mul(explicit.price).toFixed(2), '30.00');
 
-  // Reject invalid odds, zero stake, payout below stake
   for (const bad of ['0', '50', '-99', '99.5', 'abc'])
     assert.throws(() => americanOddsPayout('50', bad), bad);
   assert.throws(() => betToContracts({ stake: '0', odds: '-110' }));
@@ -77,14 +71,17 @@ test('American odds convert to contracts in both directions so cost matches stak
   assert.throws(() => betToContracts({ stake: '50' }));
 });
 
-test('Leg-based instrument schema enforces canonical IDs, bounds, tie rules and preserves old events', () => {
-  const legA: KalshiLeg = { ticker: 'KX-A', outcome: 'yes', bet: 'Team A wins' };
-  const legB: KalshiLeg = { ticker: 'KX-B', outcome: 'no', bet: 'Under 44.5' };
+test('Leg-based instrument schema derives IDs server-side, reserves prefixes, and preserves old events', () => {
+  const legA: KalshiLeg = { ticker: 'KXAAGAME', outcome: 'yes', bet: 'Team A wins' };
+  const legB: KalshiLeg = { ticker: 'KXNBAGAME', outcome: 'no', bet: 'Under 44.5' };
+  // Minor b: ASCII ordering puts KXAAGAME before KXNBAGAME regardless of locale.
+  assert.equal(canonicalLegs([legB, legA])[0][0], 'KXAAGAME');
+
   const parlay1 = buildLegInstrument({ legs: [legA, legB] });
   const parlay2 = buildLegInstrument({
     legs: [
-      { ticker: 'KX-B', outcome: 'no', bet: 'Different wording B' },
-      { ticker: 'KX-A', outcome: 'yes', bet: 'Different wording A' },
+      { ticker: 'KXNBAGAME', outcome: 'no', bet: 'Different wording B' },
+      { ticker: 'KXAAGAME', outcome: 'yes', bet: 'Different wording A' },
     ],
   });
   assert.equal(parlay1.id, parlay2.id);
@@ -104,7 +101,42 @@ test('Leg-based instrument schema enforces canonical IDs, bounds, tie rules and 
       ...extra,
     });
 
-  assert.equal(trade(parlay1).success, true);
+  // Minor d: browser can omit id and providerId for leg instruments; server derives both.
+  const withoutIds = trade({
+    label: 'Parlay: Team A + Under 44.5',
+    kind: 'prediction',
+    provider: 'kalshi',
+    legs: [legA, legB],
+  });
+  assert.equal(withoutIds.success, true);
+  if (withoutIds.success && withoutIds.data.type === 'trade') {
+    assert.equal(withoutIds.data.instrument.id, parlay1.id);
+    assert.equal(withoutIds.data.instrument.providerId, parlay1.providerId);
+  }
+
+  // Minor c: plain trades cannot claim reserved kalshi:legs: or LEGS- prefixes.
+  assert.equal(
+    trade({
+      id: 'kalshi:legs:0123456789abcdef',
+      label: 'Spoofed',
+      kind: 'prediction',
+      provider: 'kalshi',
+      providerId: 'KX-REAL',
+      outcome: 'yes',
+    }).success,
+    false,
+  );
+  assert.equal(
+    trade({
+      id: 'kalshi:LEGS-0123456789abcdef:yes',
+      label: 'Spoofed',
+      kind: 'prediction',
+      provider: 'kalshi',
+      providerId: 'LEGS-0123456789abcdef',
+      outcome: 'yes',
+    }).success,
+    false,
+  );
 
   // Single bet with tie + stakeBack
   const wholeLine = buildLegInstrument({
@@ -120,7 +152,7 @@ test('Leg-based instrument schema enforces canonical IDs, bounds, tie rules and 
   });
   assert.equal(trade(wholeLine).success, true);
 
-  // Ordinary single bet with `bet` recorded on trade shares instrumentKey with plain Kalshi trade
+  // Ordinary single bet with `bet` shares instrumentKey with plain Kalshi trade
   const ordinary = {
     id: 'kalshi:KXNFLSPREAD-JAC7:yes',
     label: 'KXNFLSPREAD-JAC7',
@@ -148,17 +180,14 @@ test('Leg-based instrument schema enforces canonical IDs, bounds, tie rules and 
     }).success,
     false,
   );
-  // Reject parlay with stakeBack
+  // Reject parlay with stakeBack or outcome, >20 legs, duplicate tickers, bad tie, tampered ID
   assert.equal(trade({ ...parlay1, stakeBack: '0.5' }).success, false);
-  // Reject parlay with outcome set
   assert.equal(trade({ ...parlay1, outcome: 'yes' }).success, false);
-  // Reject >20 legs
   const tooMany = Array.from({ length: 21 }, (_, i) => ({
     ticker: `KX-${i}`,
     outcome: 'yes' as const,
   }));
   assert.equal(trade(buildLegInstrument({ legs: tooMany })).success, false);
-  // Reject duplicate leg tickers
   assert.equal(
     trade(
       buildLegInstrument({
@@ -170,7 +199,6 @@ test('Leg-based instrument schema enforces canonical IDs, bounds, tie rules and 
     ).success,
     false,
   );
-  // Reject tie matching main ticker or opposite outcome
   assert.equal(
     trade(
       buildLegInstrument({
@@ -189,11 +217,10 @@ test('Leg-based instrument schema enforces canonical IDs, bounds, tie rules and 
     ).success,
     false,
   );
-  // Reject tampered ID
   assert.equal(trade({ ...parlay1, id: 'kalshi:legs:deadbeefdeadbeef' }).success, false);
 });
 
-test('Whole-number line tie pricing and settlement: -3, +3, and Under 44 (live, win, tie, loss)', async () => {
+test('Whole-number line tie pricing and settlement: -3, +3, and Under 44 (live, win, tie, loss, open tie guard)', async () => {
   const stakeBack = '0.523834468308';
   const cases: {
     name: string;
@@ -251,11 +278,25 @@ test('Whole-number line tie pricing and settlement: -3, +3, and Under 44 (live, 
         market: state[decodeURIComponent(String(url).split('/').pop()!)],
       })) as typeof fetch;
 
-    // Live: 0.40 + 0.523834468308 * (0.55 - 0.40) = 0.478575... -> 0.4786
+    // Live keeps up to 12 decimals: 0.40 + 0.523834468308 * 0.15 = 0.478575170246
     assert.deepEqual(await kalshiQuote(inst, req), {
-      price: '0.4786',
+      price: '0.478575170246',
       source: 'Kalshi line legs (bid)',
     });
+
+    // Finding 1: once main is lost (determined or finalized), an active tie with bid 0 MUST THROW, never price at 0!
+    for (const status of ['determined', 'finalized']) {
+      state = {
+        [c.main.ticker]: { status, result: c.tieResult.main },
+        [c.tie.ticker]: {
+          status: 'active',
+          result: '',
+          yes_bid_dollars: '0.0000',
+          no_bid_dollars: '0.0000',
+        },
+      };
+      await assert.rejects(kalshiQuote(inst, req), /tie contract still open/);
+    }
 
     // Orderbook noise where p(tie) < p(main) clamps max(0, ...) to 0 -> p(main)
     state = {
@@ -272,15 +313,14 @@ test('Whole-number line tie pricing and settlement: -3, +3, and Under 44 (live, 
         no_bid_dollars: '0.5500',
       },
     };
-    assert.equal((await kalshiQuote(inst, req)).price, '0.6000');
+    assert.equal((await kalshiQuote(inst, req)).price, '0.6');
 
     // Win
     state = {
       [c.main.ticker]: { status: 'finalized', result: c.winResult.main },
       [c.tie.ticker]: { status: 'finalized', result: c.winResult.tie },
     };
-    const winQ = await kalshiQuote(inst, req);
-    assert.deepEqual(winQ, { price: '1', source: 'Kalshi settlement' });
+    assert.deepEqual(await kalshiQuote(inst, req), { price: '1', source: 'Kalshi settlement' });
 
     // Tie -> stakeBack -> restores exact $50 stake in ledger
     state = {
@@ -320,7 +360,27 @@ test('Whole-number line tie pricing and settlement: -3, +3, and Under 44 (live, 
   }
 });
 
-test('Parlay pricing: live product, immediate loss settlement, all win, tie/fair-value admin hold, feed errors', async () => {
+test('Parlay pricing: 12-decimal precision for long parlays, loss/win/tie/fair-value, feed errors', async () => {
+  // Finding 2: 16-leg and 20-leg parlays at 0.50 stay accurate to 12 decimals (never round to 0.0000!)
+  const legs16 = Array.from({ length: 16 }, (_, i) => ({
+    ticker: `L16-${i}`,
+    outcome: 'yes' as const,
+  }));
+  const parlay16 = buildLegInstrument({ legs: legs16 });
+  const reqHalf = (async () =>
+    Response.json({
+      market: { status: 'active', result: '', yes_bid_dollars: '0.5000' },
+    })) as typeof fetch;
+  const q16 = await kalshiQuote(parlay16, reqHalf);
+  assert.equal(q16.price, new Decimal('0.5').pow(16).toDecimalPlaces(12).toFixed());
+  assert.equal(new Decimal(q16.price).mul('50005').toFixed(2), '0.76');
+  const legs20 = Array.from({ length: 20 }, (_, i) => ({
+    ticker: `L20-${i}`,
+    outcome: 'yes' as const,
+  }));
+  const q20 = await kalshiQuote(buildLegInstrument({ legs: legs20 }), reqHalf);
+  assert.match(q20.price, /^0\.000000953674$/);
+
   const parlay = buildLegInstrument({
     legs: [
       {
@@ -343,55 +403,46 @@ test('Parlay pricing: live product, immediate loss settlement, all win, tie/fair
     return Response.json({ market: markets[id] });
   }) as typeof fetch;
 
-  // Live product: 0.60 * 0.50 = 0.3000
   assert.deepEqual(await kalshiQuote(parlay, req), {
-    price: '0.3000',
+    price: '0.3',
     source: 'Kalshi parlay legs (bid)',
   });
 
-  // Leg 1 wins, Leg 2 still live -> 1 * 0.50 = 0.5000
   markets.LEG1 = { status: 'finalized', result: 'yes' };
   assert.deepEqual(await kalshiQuote(parlay, req), {
-    price: '0.5000',
+    price: '0.5',
     source: 'Kalshi parlay legs (bid)',
   });
 
-  // Leg 2 finally loses -> settles to 0 at once even if Leg 1 is still active
+  // Leg 2 finally loses -> settles to 0 at once even while Leg 1 is active
   markets.LEG1 = { status: 'active', result: '', yes_bid_dollars: '0.6000' };
-  markets.LEG2 = { status: 'finalized', result: 'yes' }; // outcome is 'no', so lost
-  assert.deepEqual(await kalshiQuote(parlay, req), {
-    price: '0',
-    source: 'Kalshi settlement',
-  });
+  markets.LEG2 = { status: 'finalized', result: 'yes' };
+  assert.deepEqual(await kalshiQuote(parlay, req), { price: '0', source: 'Kalshi settlement' });
 
   // All legs finally win -> settles to 1
   markets.LEG1 = { status: 'finalized', result: 'yes' };
   markets.LEG2 = { status: 'finalized', result: 'no' };
-  assert.deepEqual(await kalshiQuote(parlay, req), {
-    price: '1',
-    source: 'Kalshi settlement',
-  });
+  assert.deepEqual(await kalshiQuote(parlay, req), { price: '1', source: 'Kalshi settlement' });
 
-  // Tied leg (main lost, tie won) while Leg 2 won -> needs admin, NEVER reads as 0 or triggers rebuy
+  // Tied leg while Leg 2 won -> needs admin
   markets.LEG1 = { status: 'finalized', result: 'no' };
   markets['LEG1-TIE'] = { status: 'finalized', result: 'yes' };
   markets.LEG2 = { status: 'finalized', result: 'no' };
   await assert.rejects(kalshiQuote(parlay, req), /needs admin review/);
 
-  // Fair-value leg (between 0 and 1) -> needs admin, NEVER reads as 0 or triggers rebuy
+  // Fair-value leg -> needs admin
   markets.LEG1 = { status: 'finalized', result: 'yes' };
   markets.LEG2 = { status: 'finalized', result: 'scalar', settlement_value_dollars: '0.5000' };
   await assert.rejects(kalshiQuote(parlay, req), /fair value; needs admin review/);
 
-  // Missing/closed/HTTP error leg -> throws, never becomes 0
+  // Closed/missing/HTTP error -> throws, never becomes 0
   markets.LEG2 = { status: 'closed', result: '', no_bid_dollars: '0.0000' };
   await assert.rejects(kalshiQuote(parlay, req), /awaiting result/);
-  markets.LEG2 = { status: 'active', result: '' }; // missing bid
+  markets.LEG2 = { status: 'active', result: '' };
   await assert.rejects(kalshiQuote(parlay, req), /no valid bid/);
-  delete markets.LEG2; // HTTP 500
+  delete markets.LEG2;
   await assert.rejects(kalshiQuote(parlay, req), /HTTP 500/);
 
-  // Ledger check: unpriced parlay (after throw) leaves rebuyRequired null (never triggers a false rebuy)
   const bigBet = ev({
     type: 'trade',
     instrument: parlay,
@@ -406,7 +457,6 @@ test('Parlay pricing: live product, immediate loss settlement, all win, tie/fair
   assert.equal(unpriced.equity, null);
   assert.equal(unpriced.rebuyRequired, null);
 
-  // openPriceGroups includes open parlays and drops settled ones
   assert.equal(openPriceGroups([start, bigBet], terms, {}).length, 1);
   assert.equal(
     openPriceGroups([start, bigBet], terms, {
@@ -421,13 +471,7 @@ test('Parlay pricing: live product, immediate loss settlement, all win, tie/fair
   );
 });
 
-test('Win chances share leg draws across players and couple whole-number tie lines', async () => {
-  // Player A holds M1 YES (chance 0.6); Player B holds Parlay [M1 YES, M2 YES] (M2 chance 0.5).
-  // Outcomes:
-  // - M1=F (0.4): A=0, B=0 -> tie (0.2 each)
-  // - M1=T, M2=F (0.3): A=10, B=0 -> A wins (0.3)
-  // - M1=T, M2=T (0.3): A=10, B=25 -> B wins (0.3)
-  // Total: A=0.5, B=0.5 (if M1 were drawn independently, A and B would NOT be 0.5/0.5!)
+test('Win chances share legs, couple tie lines by containment, and preserve admin marks on tied/fair parlays', async () => {
   const cSingle: Contract = {
     endsAt: Date.parse('2026-12-30T03:00:00Z'),
     legs: [{ market: 'M1', event: 'E1', side: 'yes', chance: 0.6 }],
@@ -448,11 +492,7 @@ test('Win chances share leg draws across players and couple whole-number tie lin
   near(shared.get('A'), 0.5);
   near(shared.get('B'), 0.5);
 
-  // Opposite sides of whole-number line -3 / +3 share coupled draws of (JAC2, JAC3):
-  // JAC2 yesChance = 0.55, JAC3 yesChance = 0.40 -> states:
-  // - both false (0.45): +3 wins (100), -3 loses (0) -> B wins
-  // - JAC2 true, JAC3 false (0.15): BOTH tie (50 each) -> tie (0.075 each)
-  // - both true (0.40): -3 wins (100), +3 loses (0) -> A wins
+  // Opposite sides of whole-number line -3 / +3 share coupled draws of (JAC2, JAC3)
   const cMinus3: Contract = {
     endsAt: Date.parse('2026-12-30T03:00:00Z'),
     legs: [
@@ -488,27 +528,90 @@ test('Win chances share leg draws across players and couple whole-number tie lin
   near(coupled.get('minus3'), 0.475);
   near(coupled.get('plus3'), 0.525);
 
-  // loadInstrumentContract + refreshContracts + publicChances for a leg-based parlay
-  const parlayInst = buildLegInstrument({
+  // Minor a: crossed mids (over 3.5 at 0.43, over 2.5 at 0.42) order by line containment,
+  // never emitting the impossible state where over 3.5 wins while over 2.5 loses!
+  const crossedMinus3: Contract = {
+    endsAt: Date.parse('2026-12-30T03:00:00Z'),
     legs: [
-      { ticker: 'PL1', outcome: 'yes', bet: 'Leg One' },
-      { ticker: 'PL2', outcome: 'no', bet: 'Leg Two' },
+      {
+        market: 'O35',
+        event: 'SP',
+        side: 'yes',
+        chance: 0.43,
+        tie: { market: 'O25', event: 'SP', side: 'yes', chance: 0.42 },
+      },
+    ],
+    paid: null,
+    stakeBack: 0.5,
+  };
+  const crossedO25Only: Contract = {
+    endsAt: Date.parse('2026-12-30T03:00:00Z'),
+    legs: [{ market: 'O25', event: 'SP', side: 'yes', chance: 0.42 }],
+    paid: null,
+  };
+  // If O35=T, O25=F were emitted, minus3 (qty 10) would beat o25Only (qty 11). Under containment, O35=>O25 always.
+  const crossedWon = winChances([
+    { id: 'm3', settledProfit: 0, bets: [{ quantity: 10, no: false, contract: crossedMinus3 }] },
+    { id: 'o25', settledProfit: 0, bets: [{ quantity: 11, no: false, contract: crossedO25Only }] },
+  ]);
+  // In both-false (0.57) they tie (0.285 each); in both-true (0.43) o25 wins with 11 > 10.
+  near(crossedWon.get('m3'), 0.285);
+  near(crossedWon.get('o25'), 0.715);
+
+  // Finding 9: tied parlay leg or fair-value parlay leg keeps its recorded/admin value instead of counting as 0 or random!
+  assert.equal(
+    marketChance({ status: 'finalized', result: '', settlement_value_dollars: '0.5000' }),
+    0.5,
+  );
+  const tiedParlay = buildLegInstrument({
+    legs: [
+      { ticker: 'TL1', outcome: 'yes', tie: { ticker: 'TL1-T', outcome: 'yes' } },
+      { ticker: 'TL2', outcome: 'yes' },
+    ],
+  });
+  const fairParlay = buildLegInstrument({
+    legs: [
+      { ticker: 'FL1', outcome: 'yes' },
+      { ticker: 'FL2', outcome: 'yes' },
     ],
   });
   const mkts: Record<string, any> = {
-    PL1: {
-      ticker: 'PL1',
-      event_ticker: 'EV1',
+    TL1: {
+      ticker: 'TL1',
+      event_ticker: 'ET1',
+      status: 'finalized',
+      result: 'no',
       expected_expiration_time: '2026-12-30T02:00:00Z',
-      yes_bid_dollars: '0.5000',
-      yes_ask_dollars: '0.5000',
     },
-    PL2: {
-      ticker: 'PL2',
-      event_ticker: 'EV2',
-      expected_expiration_time: '2026-12-30T04:00:00Z',
-      yes_bid_dollars: '0.2000',
-      yes_ask_dollars: '0.2000',
+    'TL1-T': {
+      ticker: 'TL1-T',
+      event_ticker: 'ET1',
+      status: 'finalized',
+      result: 'yes',
+      expected_expiration_time: '2026-12-30T02:00:00Z',
+    },
+    TL2: {
+      ticker: 'TL2',
+      event_ticker: 'ET2',
+      status: 'finalized',
+      result: 'yes',
+      expected_expiration_time: '2026-12-30T02:00:00Z',
+    },
+    FL1: {
+      ticker: 'FL1',
+      event_ticker: 'EF1',
+      status: 'finalized',
+      result: '',
+      settlement_value_dollars: '0.5000',
+      last_price_dollars: '0.8000',
+      expected_expiration_time: '2026-12-30T02:00:00Z',
+    },
+    FL2: {
+      ticker: 'FL2',
+      event_ticker: 'EF2',
+      status: 'finalized',
+      result: 'yes',
+      expected_expiration_time: '2026-12-30T02:00:00Z',
     },
   };
   const kalshi = (async (url: any) => {
@@ -517,65 +620,74 @@ test('Win chances share leg draws across players and couple whole-number tie lin
       ? Response.json({ event: { mutually_exclusive: false } })
       : Response.json({ market: mkts[id] });
   }) as typeof fetch;
-  const loaded = await loadInstrumentContract(parlayInst, kalshi);
-  assert.equal(loaded.endsAt, Date.parse('2026-12-30T04:00:00Z'));
+
+  const loadedTied = await loadInstrumentContract(tiedParlay, kalshi);
+  assert.equal(loadedTied.needsAdmin, true);
+  const loadedFair = await loadInstrumentContract(fairParlay, kalshi);
+  assert.equal(loadedFair.needsAdmin, true);
+
   const schedule = { end: '2026-12-29T18:00:00Z', resultsUntil: '2026-12-30T06:00:00Z' };
-  assert.equal(countsAtResult(loaded, schedule), true);
-  const portfolios = [
-    { id: 'flat', profit: '30', holdings: [] },
+  assert.equal(countsAtResult(loadedTied, schedule), true);
+
+  // Admin marked the tied parlay so holder has profit +25 vs rival at +1: holder wins (chance 1, not 0!)
+  const tiedPortfolios = [
+    { id: 'rival', profit: '1', holdings: [] },
     {
-      id: 'parlay',
-      profit: '0',
-      holdings: [{ instrument: parlayInst, quantity: '100', value: '40' }],
+      id: 'holder',
+      profit: '25',
+      holdings: [{ instrument: tiedParlay, quantity: '100', value: '50' }],
+    },
+    {
+      id: 'fairHolder',
+      profit: '10',
+      holdings: [{ instrument: fairParlay, quantity: '100', value: '35' }],
     },
   ];
-  await refreshContracts(portfolios, kalshi, Date.now() + 120000);
-  const pub = publicChances(portfolios, schedule, Date.parse(schedule.end) + 60000);
+  await refreshContracts(tiedPortfolios, kalshi, Date.now() + 120000);
+  const pub = publicChances(tiedPortfolios, schedule, Date.parse(schedule.end) + 60000);
   assert.ok(pub);
-  near(pub.players.find((p) => p.id === 'parlay')?.chance, 0.4);
-  near(pub.players.find((p) => p.id === 'flat')?.chance, 0.6);
+  assert.equal(pub.players.find((p) => p.id === 'holder')?.chance, 1);
+  assert.equal(pub.players.find((p) => p.id === 'rival')?.chance, 0);
+  assert.equal(pub.players.find((p) => p.id === 'fairHolder')?.chance, 0);
+  assert.equal(pub.open.length, 0);
 });
 
-test('Bet names resolve leg tickers without requesting synthetic LEGS-* IDs', async () => {
+test('Bet names always disclose real contract names next to bet text and never let free labels hide contracts', async () => {
   const urls: string[] = [];
   const req = (async (url: any) => {
     const path = String(url).split('/v2/')[1];
     urls.push(path);
     if (path === 'markets/LN-A')
-      return Response.json({ market: { title: 'Jaguars win', event_ticker: 'G1' } });
+      return Response.json({
+        market: { title: 'Jaguars win by over 7.5 points', event_ticker: 'G1' },
+      });
     if (path === 'markets/LN-B')
       return Response.json({ market: { title: 'Over 44.5 points', event_ticker: 'G2' } });
+    if (path === 'markets/LN-TIE')
+      return Response.json({
+        market: { title: 'Jaguars win by over 6.5 points', event_ticker: 'G1' },
+      });
     if (path.startsWith('events/')) return Response.json({ event: { title: 'Game' } });
     return new Response('{}', { status: 404 });
   }) as typeof fetch;
 
-  const unnamed = buildLegInstrument({
+  // Finding 8: hand-crafted misleading label cannot hide actual legs
+  const spoofed = buildLegInstrument({
     legs: [
-      { ticker: 'LN-A', outcome: 'yes' },
-      { ticker: 'LN-B', outcome: 'no' },
-    ],
-    label: 'LEGS-placeholder',
-  });
-  const named = buildLegInstrument({
-    legs: [
-      { ticker: 'LN-A', outcome: 'yes', bet: 'Jaguars ML' },
+      {
+        ticker: 'LN-A',
+        outcome: 'yes',
+        bet: 'Jaguars -6.5',
+        tie: { ticker: 'LN-TIE', outcome: 'yes' },
+      },
       { ticker: 'LN-B', outcome: 'no', bet: 'Under 44.5' },
     ],
+    label: 'Totally different bet',
   });
   const list = [
     ev({
       type: 'trade',
-      instrument: unnamed,
-      quantity: '10',
-      price: '0.25',
-      fee: '0',
-      platform: 'Kalshi',
-      executedAt: '2026-10-01T18:00:00Z',
-      note: '',
-    }),
-    ev({
-      type: 'trade',
-      instrument: named,
+      instrument: spoofed,
       quantity: '10',
       price: '0.25',
       fee: '0',
@@ -586,21 +698,34 @@ test('Bet names resolve leg tickers without requesting synthetic LEGS-* IDs', as
   ];
   await loadBetNames(list, req);
   assert.ok(urls.every((u) => !u.includes('LEGS-')));
+  assert.ok(urls.includes('markets/LN-TIE'));
   const labeled = withBetNames(list);
+  const displayLabel = (labeled[0].data as any).instrument.label;
+  assert.doesNotMatch(displayLabel, /Totally different bet/);
   assert.equal(
-    (labeled[0].data as any).instrument.label,
-    'Parlay: Jaguars win + NOT Over 44.5 points',
+    displayLabel,
+    'Parlay: Bet: Jaguars -6.5 · follows: Jaguars win by over 7.5 points + Bet: Under 44.5 · follows: NO: Over 44.5 points',
   );
-  assert.equal(betLabel(named), 'Parlay: Jaguars ML + Under 44.5');
+  assert.equal(betLabel(spoofed), displayLabel);
+  assert.equal(
+    (labeled[0].data as any).instrument.legs[0].follows,
+    'Jaguars win by over 7.5 points',
+  );
+  assert.equal(
+    (labeled[0].data as any).instrument.legs[0].tieFollows,
+    'Jaguars win by over 6.5 points',
+  );
+  assert.equal((labeled[0].data as any).instrument.legs[1].follows, 'NO: Over 44.5 points');
 });
 
-test('Server-side leg publish validation checks existence, open status, tie contract rules and stakeBack', async () => {
+test('Server-side leg publish validation rejects combos, bad ties, short opens, and stale stakeBack', async () => {
   const markets: Record<string, any> = {
     'SP-JAC3': {
       ticker: 'SP-JAC3',
       event_ticker: 'SP-EV',
       status: 'active',
       result: '',
+      strike_type: 'greater',
       floor_strike: 3.5,
       custom_strike: { team: 'JAC' },
     },
@@ -609,6 +734,7 @@ test('Server-side leg publish validation checks existence, open status, tie cont
       event_ticker: 'SP-EV',
       status: 'active',
       result: '',
+      strike_type: 'greater',
       floor_strike: 2.5,
       custom_strike: { team: 'JAC' },
     },
@@ -617,6 +743,7 @@ test('Server-side leg publish validation checks existence, open status, tie cont
       event_ticker: 'SP-EV',
       status: 'active',
       result: '',
+      strike_type: 'greater',
       floor_strike: 2.5,
       custom_strike: { team: 'WAS' },
     },
@@ -625,6 +752,7 @@ test('Server-side leg publish validation checks existence, open status, tie cont
       event_ticker: 'SP-EV',
       status: 'active',
       result: '',
+      strike_type: 'greater',
       floor_strike: 1.5,
       custom_strike: { team: 'JAC' },
     },
@@ -639,6 +767,55 @@ test('Server-side leg publish validation checks existence, open status, tie cont
       event_ticker: 'DONE-EV',
       status: 'finalized',
       result: 'yes',
+    },
+    // Finding 6: Kalshi combo markets
+    'KXMVE-COMBO1': {
+      ticker: 'KXMVE-COMBO1',
+      event_ticker: 'KXMVE-EV',
+      status: 'active',
+      result: '',
+      mve_selected_legs: [{ market_ticker: 'ML-JAC', side: 'yes' }],
+    },
+    // Finding 7: between market, non-.5 floors, missing event_ticker
+    'TEMP-T47': {
+      ticker: 'TEMP-T47',
+      event_ticker: 'KXHIGHNY-27JAN02',
+      status: 'active',
+      result: '',
+      strike_type: 'greater',
+      floor_strike: 47,
+    },
+    'TEMP-B46.5': {
+      ticker: 'TEMP-B46.5',
+      event_ticker: 'KXHIGHNY-27JAN02',
+      status: 'active',
+      result: '',
+      strike_type: 'between',
+      floor_strike: 46,
+      cap_strike: 47,
+    },
+    'CPI-42': {
+      ticker: 'CPI-42',
+      event_ticker: 'KXCPIYOY-27',
+      status: 'active',
+      result: '',
+      strike_type: 'greater',
+      floor_strike: 4.2,
+    },
+    'CPI-32': {
+      ticker: 'CPI-32',
+      event_ticker: 'KXCPIYOY-27',
+      status: 'active',
+      result: '',
+      strike_type: 'greater',
+      floor_strike: 3.2,
+    },
+    'NOEV-35': {
+      ticker: 'NOEV-35',
+      status: 'active',
+      result: '',
+      strike_type: 'greater',
+      floor_strike: 3.5,
     },
   };
   const req = (async (url: any) => {
@@ -665,7 +842,42 @@ test('Server-side leg publish validation checks existence, open status, tie cont
     req,
   );
 
-  // Missing ticker
+  // Finding 6: reject Kalshi combo as a leg
+  await assert.rejects(
+    validateKalshiLegs(
+      [
+        { ticker: 'KXMVE-COMBO1', outcome: 'yes' },
+        { ticker: 'ML-JAC', outcome: 'yes' },
+      ],
+      req,
+    ),
+    /combo market cannot be used/,
+  );
+
+  // Finding 7: reject between market, non-.5 floors, missing event_ticker
+  await assert.rejects(
+    validateKalshiLegs(
+      [{ ticker: 'TEMP-T47', outcome: 'yes', tie: { ticker: 'TEMP-B46.5', outcome: 'yes' } }],
+      req,
+    ),
+    /greater-than line markets/,
+  );
+  await assert.rejects(
+    validateKalshiLegs(
+      [{ ticker: 'CPI-42', outcome: 'yes', tie: { ticker: 'CPI-32', outcome: 'yes' } }],
+      req,
+    ),
+    /half-point thresholds/,
+  );
+  await assert.rejects(
+    validateKalshiLegs(
+      [{ ticker: 'NOEV-35', outcome: 'yes', tie: { ticker: 'SP-JAC2', outcome: 'yes' } }],
+      req,
+    ),
+    /same Kalshi event/,
+  );
+
+  // Missing ticker, decided leg, wrong team, wrong step, wrong direction
   await assert.rejects(
     validateKalshiLegs(
       [
@@ -676,7 +888,6 @@ test('Server-side leg publish validation checks existence, open status, tie cont
     ),
     /not found/,
   );
-  // Decided leg
   await assert.rejects(
     validateKalshiLegs(
       [
@@ -687,7 +898,6 @@ test('Server-side leg publish validation checks existence, open status, tie cont
     ),
     /already closed or decided/,
   );
-  // Tie wrong team (custom_strike mismatch)
   await assert.rejects(
     validateKalshiLegs(
       [{ ticker: 'SP-JAC3', outcome: 'yes', tie: { ticker: 'SP-WAS2', outcome: 'yes' } }],
@@ -695,7 +905,6 @@ test('Server-side leg publish validation checks existence, open status, tie cont
     ),
     /same team or player/,
   );
-  // Tie wrong step (diff = 2, not 1)
   await assert.rejects(
     validateKalshiLegs(
       [{ ticker: 'SP-JAC3', outcome: 'yes', tie: { ticker: 'SP-JAC1', outcome: 'yes' } }],
@@ -703,7 +912,6 @@ test('Server-side leg publish validation checks existence, open status, tie cont
     ),
     /one point beside/,
   );
-  // Tie wrong direction
   await assert.rejects(
     validateKalshiLegs(
       [{ ticker: 'SP-JAC2', outcome: 'yes', tie: { ticker: 'SP-JAC3', outcome: 'yes' } }],
@@ -711,16 +919,8 @@ test('Server-side leg publish validation checks existence, open status, tie cont
     ),
     /one point beside/,
   );
-  // Tie on non-threshold market
-  await assert.rejects(
-    validateKalshiLegs(
-      [{ ticker: 'ML-JAC', outcome: 'yes', tie: { ticker: 'SP-JAC2', outcome: 'yes' } }],
-      req,
-    ),
-    /same Kalshi event/,
-  );
 
-  // checkTrade verifies stakeBack matches price on buy, and allows closing a held position
+  // Finding 3 & 4: checkTrade enforces stakeBack==price even when knownInstrument=true, and forbids short opens
   const wholeInst = buildLegInstrument({
     legs: [{ ticker: 'SP-JAC3', outcome: 'yes', tie: { ticker: 'SP-JAC2', outcome: 'yes' } }],
     stakeBack: '0.52',
@@ -731,52 +931,35 @@ test('Server-side leg publish validation checks existence, open status, tie cont
         type: 'trade',
         instrument: wholeInst,
         quantity: '100',
-        price: '0.45',
+        price: '0.60',
         fee: '0',
         platform: 'DraftKings',
         executedAt: '2026-10-15T12:00:00Z',
         note: '',
       },
-      { kalshiRequest: req },
+      { knownInstrument: true, kalshiRequest: req },
     ),
     /stakeBack must match/,
   );
-  await checkTrade(
-    {
-      type: 'trade',
-      instrument: wholeInst,
-      quantity: '100',
-      price: '0.52',
-      fee: '0',
-      platform: 'DraftKings',
-      executedAt: '2026-10-15T12:00:00Z',
-      note: '',
-    },
-    { kalshiRequest: req },
-  );
-  // Selling a held position with a decided leg passes when knownInstrument is true
-  const doneParlay = buildLegInstrument({
-    legs: [
-      { ticker: 'DONE-1', outcome: 'yes' },
-      { ticker: 'ML-JAC', outcome: 'yes' },
-    ],
-  });
-  await checkTrade(
-    {
-      type: 'trade',
-      instrument: doneParlay,
-      quantity: '-50',
-      price: '0.7',
-      fee: '0',
-      platform: 'DraftKings',
-      executedAt: '2026-10-15T12:00:00Z',
-      note: '',
-    },
-    { knownInstrument: true, kalshiRequest: req },
+  await assert.rejects(
+    checkTrade(
+      {
+        type: 'trade',
+        instrument: wholeInst,
+        quantity: '-100',
+        price: '0.99',
+        fee: '0',
+        platform: 'DraftKings',
+        executedAt: '2026-10-15T12:00:00Z',
+        note: '',
+      },
+      { knownInstrument: false, kalshiRequest: req },
+    ),
+    /only be opened by buying/,
   );
 });
 
-test('Public trade and positionBook expose bet and legs without leaking private fields', () => {
+test('Public trade and positionBook expose bet, legs, and follows without leaking private fields', () => {
   const inst = buildLegInstrument({
     legs: [
       { ticker: 'A', outcome: 'yes', bet: 'Jaguars -3', tie: { ticker: 'B', outcome: 'yes' } },
@@ -802,6 +985,8 @@ test('Public trade and positionBook expose bet and legs without leaking private 
   });
   assert.equal(pub.bet, '2-leg parlay');
   assert.equal(pub.instrument.legs?.length, 2);
+  assert.equal(pub.instrument.legs?.[0].follows, 'A');
+  assert.equal(pub.instrument.legs?.[1].follows, 'NO: C');
   assert.doesNotMatch(JSON.stringify(pub), /PRIVATE|secret-user/);
 
   const ordinary: Instrument = {

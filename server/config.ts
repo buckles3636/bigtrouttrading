@@ -74,6 +74,7 @@ const schema = z.object({
   ALPACA_SECRET: text(''),
   ALPACA_STOCK_FEED: optional(z.enum(['iex', 'sip']).default('iex')),
   ALPACA_OPTION_FEED: optional(z.enum(['indicative', 'opra']).default('indicative')),
+  // Test override for local Kalshi fixtures; production uses the public Kalshi API.
   KALSHI_API_URL: optional(
     z
       .string()

@@ -1,3 +1,4 @@
+import Decimal from 'decimal.js';
 import type { KalshiLeg } from '../shared/instruments.ts';
 import { config } from './config.ts';
 
@@ -124,15 +125,22 @@ export async function resolveKalshi(input: string, request: typeof fetch = fetch
   };
 }
 
-/** Verifies every leg (and tie contract) exists on Kalshi, is undecided, and ties belong to the line. */
+function isKalshiCombo(m: any) {
+  return (
+    (Array.isArray(m?.mve_selected_legs) && m.mve_selected_legs.length > 0) ||
+    /^KXMVE/i.test(String(m?.ticker ?? '')) ||
+    !!m?.mve_collection_ticker
+  );
+}
+
+const isHalfPoint = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isFinite(v) && new Decimal(v).abs().mod(1).eq(0.5);
+
+/** Verifies every leg (and tie contract) exists on Kalshi, is undecided, not a combo, and ties belong to the line. */
 export async function validateKalshiLegs(
   legs: readonly KalshiLeg[],
   request: typeof fetch = fetch,
 ) {
-  if (legs.length === 1 && !legs[0].tie)
-    throw new Error('A single-leg instrument requires a tie contract');
-  if (legs.length < 1 || legs.length > 20)
-    throw new Error('Parlays must have between 2 and 20 legs');
   const tickers = [
     ...new Set(legs.flatMap((l) => (l.tie ? [l.ticker, l.tie.ticker] : [l.ticker]))),
   ];
@@ -157,24 +165,34 @@ export async function validateKalshiLegs(
   for (const leg of legs) {
     const main = fetched.get(leg.ticker);
     if (!main) throw new Error(`Kalshi contract not found: ${leg.ticker}`);
+    if (isKalshiCombo(main))
+      throw new Error(`Kalshi combo market cannot be used as a leg: ${leg.ticker}`);
     if (kalshiMarketEnded(main))
       throw new Error(`Contract ${leg.ticker} is already closed or decided`);
     if (leg.tie) {
       const tie = fetched.get(leg.tie.ticker);
       if (!tie) throw new Error(`Kalshi tie contract not found: ${leg.tie.ticker}`);
+      if (isKalshiCombo(tie))
+        throw new Error(`Kalshi combo market cannot be used as a tie: ${leg.tie.ticker}`);
       if (kalshiMarketEnded(tie))
         throw new Error(`Tie contract ${leg.tie.ticker} is already closed or decided`);
-      if (main.event_ticker && tie.event_ticker && main.event_ticker !== tie.event_ticker)
+      if (
+        typeof main.event_ticker !== 'string' ||
+        !main.event_ticker ||
+        main.event_ticker !== tie.event_ticker
+      )
         throw new Error('Tie contract must belong to the same Kalshi event as the main contract');
       if (JSON.stringify(main.custom_strike ?? null) !== JSON.stringify(tie.custom_strike ?? null))
         throw new Error('Tie contract must cover the same team or player as the main contract');
-      if (typeof main.floor_strike !== 'number' || typeof tie.floor_strike !== 'number')
-        throw new Error('Tie contract only applies to line markets with a numeric threshold');
+      if (main.strike_type !== 'greater' || tie.strike_type !== 'greater')
+        throw new Error('Tie contract only applies to greater-than line markets');
+      if (!isHalfPoint(main.floor_strike) || !isHalfPoint(tie.floor_strike))
+        throw new Error('Tie contract requires half-point thresholds on both contracts');
       const diff =
         leg.outcome === 'yes'
-          ? main.floor_strike - tie.floor_strike
-          : tie.floor_strike - main.floor_strike;
-      if (Math.abs(diff - 1) > 1e-9)
+          ? new Decimal(main.floor_strike).minus(tie.floor_strike)
+          : new Decimal(tie.floor_strike).minus(main.floor_strike);
+      if (!diff.eq(1))
         throw new Error(
           'Tie contract must sit one point beside the main line in the bet direction',
         );

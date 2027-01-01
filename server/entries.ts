@@ -38,17 +38,21 @@ export async function checkTrade(
       400,
       'Prediction contracts cost at most $1. Enter the price in dollars, e.g. 0.54 for 54¢.',
     );
-  if (trade.instrument.provider === 'kalshi' && trade.instrument.legs?.length && !knownInstrument) {
+  if (trade.instrument.provider === 'kalshi' && trade.instrument.legs?.length) {
+    const qty = new Decimal(trade.quantity);
     if (
       trade.instrument.legs.length === 1 &&
-      new Decimal(trade.quantity).gt(0) &&
+      qty.gt(0) &&
       (!trade.instrument.stakeBack || !new Decimal(trade.instrument.stakeBack).eq(trade.price))
     )
       throw new HttpError(400, 'Whole-number line stakeBack must match the entry price');
-    try {
-      await validateKalshiLegs(trade.instrument.legs, kalshiRequest);
-    } catch (error) {
-      throw new HttpError(400, (error as Error).message);
+    if (!knownInstrument) {
+      if (qty.lt(0)) throw new HttpError(400, 'Leg-based positions can only be opened by buying');
+      try {
+        await validateKalshiLegs(trade.instrument.legs, kalshiRequest);
+      } catch (error) {
+        throw new HttpError(400, (error as Error).message);
+      }
     }
   }
   // An expired contract is no longer listed, but its details were checked when it was first used.
