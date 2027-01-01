@@ -25,9 +25,11 @@ type Alternative = {
   noAsk: string | null;
 };
 
+type MatchQuality = 'exact' | 'closest' | 'check' | 'chosen' | 'none';
+
 type MatchedLeg = {
   bet: string;
-  matchQuality: 'exact' | 'closest' | 'none';
+  matchQuality: MatchQuality;
   closestNote: string | null;
   ticker: string | null;
   outcome: 'yes' | 'no' | null;
@@ -47,16 +49,19 @@ type ReviewCard = {
   kind: 'stock' | 'etf' | 'option' | 'crypto' | 'perp' | 'prediction' | 'custom';
   platform: string;
   bet: string | null;
-  matchQuality: 'exact' | 'closest' | 'none';
+  matchQuality: MatchQuality;
   closestNote: string | null;
   instrument: any | null;
   quantity: string;
   price: string;
   fee: string;
+  leverage: string;
   stake: string;
   payout: string;
   odds: string;
-  executedAt: string;
+  executedAt: string | null;
+  executedLocal: string | null;
+  maxSellQuantity: string | null;
   livePrice: string | null;
   liveSource: string | null;
   status: 'open' | 'won' | 'lost' | 'cashed_out' | null;
@@ -73,7 +78,8 @@ type ReviewCard = {
   requestId: string;
   posted: boolean;
   postError: string;
-  choosing: boolean;
+  /** null = closed, -1 = single-contract picker, 0..N-1 = parlay leg picker */
+  choosingLeg: number | null;
   lookupInput: string;
   lookupResults: Alternative[];
   lookupError: string;
@@ -87,9 +93,40 @@ const MAX_FILES = 4;
 
 const isoToLocal = (iso: string) => {
   const t = Date.parse(iso);
-  if (!Number.isFinite(t)) return localNow();
+  if (!Number.isFinite(t)) return '';
   return new Date(t - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 };
+
+function clientSideLooksWrong(
+  outcome: 'yes' | 'no',
+  priceStr: string,
+  yesAsk: string | null,
+  noAsk: string | null,
+): string | null {
+  if (!yesAsk || !noAsk || !priceStr) return null;
+  const raw = Number(priceStr);
+  const p = raw > 1 && raw <= 100 ? raw / 100 : raw;
+  const side = Number(outcome === 'no' ? noAsk : yesAsk);
+  const other = Number(outcome === 'no' ? yesAsk : noAsk);
+  if (!(p > 0) || !(side > 0) || !(other > 0)) return null;
+  if (Math.abs(p - other) + 0.05 < Math.abs(p - side)) {
+    return `Side may be flipped: entry ${(p * 100).toFixed(1)}¢ is closer to ${outcome === 'no' ? 'YES' : 'NO'} (${(other * 100).toFixed(1)}¢) than ${outcome.toUpperCase()} (${(side * 100).toFixed(1)}¢).`;
+  }
+  return null;
+}
+
+function isSellBlocked(card: Pick<ReviewCard, 'action' | 'maxSellQuantity' | 'quantity'>): boolean {
+  if (card.action !== 'sell') return false;
+  if (card.maxSellQuantity === '0') return true;
+  if (card.maxSellQuantity !== null && card.quantity.trim()) {
+    try {
+      return new Decimal(card.quantity).abs().gt(card.maxSellQuantity);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
 
 // Re-encode to JPEG via an offscreen canvas: drops EXIF/location metadata while keeping tall phone screenshots crisp.
 // Uses a data: URL rather than blob: to stay strictly within the site's `img-src 'self' data:` CSP.
@@ -225,12 +262,13 @@ export function ScreenshotEntry({
       setTopWarnings(result.warnings || []);
       const mapped: ReviewCard[] = (result.trades || []).map((t: any) => ({
         ...t,
-        timeLocal: isoToLocal(t.executedAt),
+        leverage: t.leverage || '',
+        timeLocal: t.executedAt ? isoToLocal(t.executedAt) : t.executedLocal || '',
         note: '',
         requestId: crypto.randomUUID(),
         posted: false,
         postError: '',
-        choosing: false,
+        choosingLeg: null,
         lookupInput: '',
         lookupResults: [],
         lookupError: '',
@@ -292,18 +330,142 @@ export function ScreenshotEntry({
       outcome,
     };
     const live = outcome === 'no' ? alt.noAsk : alt.yesAsk;
+    const missingFields = card.missingFields.filter((f) => f !== 'contract');
+    const keptWarnings = card.warnings.filter(
+      (w) =>
+        !w.includes('No matching Kalshi contract') &&
+        !w.includes('Side may be flipped') &&
+        !w.includes('Could not verify'),
+    );
+    const sideWarn = clientSideLooksWrong(outcome, card.price, alt.yesAsk, alt.noAsk);
+    const warnings = sideWarn ? [...keptWarnings, sideWarn] : keptWarnings;
+    const hasDuplicate = warnings.some((w) => w.includes('already on the tape'));
+    // Clear old legs (drops any whole-number tie promise) and preserve card.bet so the tape discloses the mismatch.
     updateCard(
       card.id,
       {
         instrument: inst,
-        matchQuality: 'exact',
+        legs: [],
+        matchQuality: 'chosen',
         closestNote: null,
         livePrice: live,
         liveSource: 'Kalshi',
-        choosing: false,
-        missingFields: card.missingFields.filter((f) => f !== 'contract'),
-        warnings: card.warnings.filter((w) => !w.includes('No matching Kalshi contract')),
-        selected: !card.alreadyDecided && !card.bonusBet,
+        choosingLeg: null,
+        lookupResults: [],
+        missingFields,
+        warnings,
+        selected:
+          !card.alreadyDecided &&
+          !card.bonusBet &&
+          !isSellBlocked(card) &&
+          !hasDuplicate &&
+          missingFields.length === 0,
+      },
+      true,
+    );
+  }
+
+  function chooseParlayLeg(
+    card: ReviewCard,
+    legIdx: number,
+    alt: Alternative,
+    outcome: 'yes' | 'no',
+  ) {
+    const nextLegs = card.legs.map((l, i) =>
+      i === legIdx
+        ? {
+            ...l,
+            ticker: alt.ticker,
+            outcome,
+            title: alt.title || alt.yesLabel || alt.ticker,
+            yesAsk: alt.yesAsk,
+            noAsk: alt.noAsk,
+            yesBid: alt.yesAsk,
+            noBid: alt.noAsk,
+            tie: null,
+            matchQuality: 'chosen' as MatchQuality,
+            closestNote: null,
+          }
+        : l,
+    );
+    const allMatched = nextLegs.every((l) => !!l.ticker && !!l.outcome);
+    const distinctKeys = new Set(
+      nextLegs.filter((l) => l.ticker).map((l) => `${l.ticker}:${l.outcome}`),
+    );
+    const hasDupLeg = allMatched && distinctKeys.size !== nextLegs.length;
+    const keptWarnings = card.warnings.filter(
+      (w) =>
+        !w.includes('One or more parlay legs had no matching') &&
+        !w.includes('Two parlay legs matched the same') &&
+        !w.includes('could not be fully verified'),
+    );
+    const warnings = hasDupLeg
+      ? [
+          ...keptWarnings,
+          'Two parlay legs matched the same Kalshi contract. Choose another contract.',
+        ]
+      : keptWarnings;
+    let instrument = card.instrument;
+    let livePrice: string | null = null;
+    if (allMatched) {
+      // Omit id/providerId so server derives canonical leg IDs from the updated legs.
+      instrument = {
+        label: `Parlay (${nextLegs.length} legs)`,
+        kind: 'prediction',
+        multiplier: '1',
+        currency: 'USD',
+        provider: 'kalshi',
+        legs: nextLegs.map((l) => ({
+          ticker: l.ticker!,
+          outcome: l.outcome!,
+          bet: l.bet,
+          ...(l.tie ? { tie: { ticker: l.tie.ticker, outcome: l.tie.outcome } } : {}),
+        })),
+      };
+      const legPrices = nextLegs.map((l) => (l.outcome === 'no' ? l.noAsk : l.yesAsk));
+      if (legPrices.every(Boolean)) {
+        livePrice = legPrices
+          .reduce((acc, p) => acc.mul(p!), new Decimal(1))
+          .toDecimalPlaces(4)
+          .toFixed();
+      }
+    }
+    const missingFields = allMatched
+      ? card.missingFields.filter((f) => f !== 'contract')
+      : card.missingFields;
+    const matchQuality: MatchQuality = !allMatched
+      ? 'none'
+      : nextLegs.some((l) => l.matchQuality === 'check')
+        ? 'check'
+        : 'chosen';
+    const hasDuplicate = warnings.some((w) => w.includes('already on the tape'));
+
+    updateCard(
+      card.id,
+      {
+        legs: nextLegs,
+        instrument: allMatched ? instrument : null,
+        matchQuality,
+        closestNote:
+          nextLegs
+            .map((l) => l.closestNote)
+            .filter(Boolean)
+            .join('; ') || null,
+        livePrice,
+        liveSource: allMatched ? 'Kalshi' : null,
+        choosingLeg: null,
+        lookupResults: [],
+        missingFields,
+        warnings,
+        selected:
+          allMatched &&
+          !hasDupLeg &&
+          matchQuality !== 'check' &&
+          !card.alreadyDecided &&
+          !card.bonusBet &&
+          !isSellBlocked(card) &&
+          !hasDuplicate &&
+          missingFields.length === 0,
       },
       true,
     );
@@ -312,6 +474,14 @@ export function ScreenshotEntry({
   function buildEventPayload(card: ReviewCard) {
     if (!card.instrument) throw new Error('Choose a contract or enter this trade by hand.');
     if (!card.platform.trim()) throw new Error('Choose a platform.');
+    if (!card.timeLocal.trim()) throw new Error('Enter the execution time.');
+    if (isSellBlocked(card)) {
+      throw new Error(
+        card.maxSellQuantity === '0'
+          ? 'Sells from screenshots must match an open holding.'
+          : `You only hold ${card.maxSellQuantity} — reduce the quantity before posting.`,
+      );
+    }
     const qty = parseAmount(card.quantity, 'quantity');
     const price = parsePrice(card.price, card.instrument.kind);
     const fee = parseAmount(card.fee || '0', 'fee');
@@ -321,14 +491,30 @@ export function ScreenshotEntry({
       const { id: _id, providerId: _pid, ...rest } = instrument;
       instrument = { ...rest, stakeBack: price };
     }
+    let leverage: string | undefined;
+    if (card.kind === 'perp' && card.action === 'buy') {
+      const lev = parseAmount(card.leverage, 'leverage');
+      if (lev.lt(1) || lev.gt(1000)) throw new Error('Leverage must be between 1 and 1000.');
+      leverage = lev.toFixed();
+    }
+    const includeBet =
+      !!card.bet &&
+      (card.matchQuality === 'chosen' ||
+        card.matchQuality === 'closest' ||
+        card.matchQuality === 'check' ||
+        card.bet.trim().toLowerCase() !==
+          String(instrument.label || '')
+            .trim()
+            .toLowerCase());
     return {
       type: 'trade',
       instrument,
       quantity: (card.action === 'sell' ? qty.neg() : qty).toFixed(),
       price,
       fee: fee.toFixed(),
+      ...(leverage ? { leverage } : {}),
       platform: card.platform.trim(),
-      ...(card.bet ? { bet: card.bet } : {}),
+      ...(includeBet ? { bet: card.bet!.slice(0, 200) } : {}),
       executedAt: new Date(card.timeLocal).toISOString(),
       note: card.note.trim().slice(0, 1000),
     };
@@ -336,7 +522,9 @@ export function ScreenshotEntry({
 
   async function publishSelected() {
     if (!cards || posting) return;
-    const toPost = cards.filter((c) => c.selected && !c.posted && !c.alreadyDecided);
+    const toPost = cards.filter(
+      (c) => c.selected && !c.posted && !c.alreadyDecided && !isSellBlocked(c),
+    );
     if (!toPost.length) return;
     setPosting(true);
     onError('');
@@ -364,7 +552,9 @@ export function ScreenshotEntry({
   }
 
   if (cards !== null) {
-    const selectedCount = cards.filter((c) => c.selected && !c.posted && !c.alreadyDecided).length;
+    const selectedCount = cards.filter(
+      (c) => c.selected && !c.posted && !c.alreadyDecided && !isSellBlocked(c),
+    ).length;
     const postedCount = cards.filter((c) => c.posted).length;
     return (
       <div className="screenshot-review">
@@ -404,16 +594,24 @@ export function ScreenshotEntry({
 
         <div className="review-cards">
           {cards.map((card) => {
+            const sellBlocked = isSellBlocked(card);
+            const wholeLineLeg = card.legs.length === 1 && card.legs[0].tie ? card.legs[0] : null;
             const preview = attempt(() => {
               const p = parsePrice(card.price, card.kind);
               const q = parseAmount(card.quantity, 'quantity');
+              const f = parseAmount(card.fee || '0', 'fee');
               const mult = card.instrument?.multiplier || '1';
               const cost = q.mul(p).mul(mult);
-              return `${card.action === 'sell' ? 'Sell' : 'Buy'} ${q.toFixed()} at ${card.kind === 'prediction' ? cents(p) : currency(p)} = ${currency(cost)}${card.kind === 'prediction' && card.action === 'buy' ? ` · pays ${currency(q)} if it wins` : ''}`;
+              const feeStr = f.gt(0) ? ` + ${currency(f)} fee` : '';
+              return `${card.action === 'sell' ? 'Sell' : 'Buy'} ${q.toFixed()} at ${card.kind === 'prediction' ? cents(p) : currency(p)} = ${currency(cost)}${feeStr}${card.kind === 'prediction' && card.action === 'buy' ? ` · pays ${currency(q)} if it wins` : ''}`;
             });
+            const activeLegAlternatives =
+              card.choosingLeg !== null && card.choosingLeg >= 0
+                ? card.legs[card.choosingLeg]?.alternatives || []
+                : card.alternatives;
             const contractChoices = card.lookupResults.length
               ? card.lookupResults
-              : card.alternatives;
+              : activeLegAlternatives;
             return (
               <article
                 key={card.id}
@@ -423,8 +621,8 @@ export function ScreenshotEntry({
                   <label className="review-check">
                     <input
                       type="checkbox"
-                      checked={card.selected}
-                      disabled={card.posted || card.alreadyDecided || posting}
+                      checked={card.selected && !sellBlocked}
+                      disabled={card.posted || card.alreadyDecided || sellBlocked || posting}
                       onChange={(e) => updateCard(card.id, { selected: e.target.checked })}
                     />
                     <span>
@@ -441,7 +639,9 @@ export function ScreenshotEntry({
                         ? 'positive'
                         : card.alreadyDecided || card.matchQuality === 'none'
                           ? 'negative'
-                          : card.matchQuality === 'closest'
+                          : card.matchQuality === 'closest' ||
+                              card.matchQuality === 'check' ||
+                              card.matchQuality === 'chosen'
                             ? 'warn'
                             : 'positive'
                     }`}
@@ -452,29 +652,51 @@ export function ScreenshotEntry({
                         ? 'Decided'
                         : card.matchQuality === 'closest'
                           ? 'Closest match'
-                          : card.matchQuality === 'none'
-                            ? 'No match'
-                            : 'Matched'}
+                          : card.matchQuality === 'check'
+                            ? 'Please check'
+                            : card.matchQuality === 'chosen'
+                              ? 'Chosen'
+                              : card.matchQuality === 'none'
+                                ? 'No match'
+                                : 'Matched'}
                   </span>
                 </div>
 
-                {card.instrument && (
+                {wholeLineLeg ? (
                   <p className="review-follows">
-                    Follows: <b>{card.instrument.label}</b>
-                    {card.instrument.outcome && ` · ${card.instrument.outcome.toUpperCase()}`}
+                    Follows: <b>{wholeLineLeg.title || wholeLineLeg.ticker}</b> ·{' '}
+                    {wholeLineLeg.outcome?.toUpperCase()}
                     {card.livePrice && (
                       <>
                         {' '}
-                        · live{' '}
-                        <b>
-                          {card.kind === 'prediction'
-                            ? cents(card.livePrice)
-                            : currency(card.livePrice)}
-                        </b>
+                        · live <b>{cents(card.livePrice)}</b>
                       </>
                     )}
-                    {card.liveSource && ` (${card.liveSource})`}
+                    {' (Kalshi)'}
+                    <br />
+                    Tie contract: <b>
+                      {wholeLineLeg.tie!.title || wholeLineLeg.tie!.ticker}
+                    </b> · {wholeLineLeg.tie!.outcome.toUpperCase()} · exact tie returns your stake.
                   </p>
+                ) : (
+                  card.instrument && (
+                    <p className="review-follows">
+                      Follows: <b>{card.instrument.label}</b>
+                      {card.instrument.outcome && ` · ${card.instrument.outcome.toUpperCase()}`}
+                      {card.livePrice && (
+                        <>
+                          {' '}
+                          · live{' '}
+                          <b>
+                            {card.kind === 'prediction'
+                              ? cents(card.livePrice)
+                              : currency(card.livePrice)}
+                          </b>
+                        </>
+                      )}
+                      {card.liveSource && ` (${card.liveSource})`}
+                    </p>
+                  )
                 )}
 
                 {card.closestNote && <p className="review-closest">{card.closestNote}</p>}
@@ -487,15 +709,35 @@ export function ScreenshotEntry({
                         {l.title
                           ? ` · follows: ${l.outcome === 'no' ? 'NO: ' : ''}${l.title}`
                           : ' · no matching contract'}
-                        {l.tie && ' (whole-number line)'}
+                        {l.tie &&
+                          ` (tie: ${l.tie.outcome === 'no' ? 'NO: ' : ''}${l.tie.title || l.tie.ticker})`}
                         {l.closestNote && <small> · {l.closestNote}</small>}
+                        {!card.posted && !card.alreadyDecided && (
+                          <>
+                            {' '}
+                            <button
+                              type="button"
+                              className="quiet"
+                              onClick={() =>
+                                updateCard(card.id, {
+                                  choosingLeg: card.choosingLeg === i ? null : i,
+                                  lookupInput: '',
+                                  lookupResults: [],
+                                  lookupError: '',
+                                })
+                              }
+                            >
+                              {card.choosingLeg === i
+                                ? 'Hide'
+                                : l.ticker
+                                  ? 'Change leg'
+                                  : 'Choose leg'}
+                            </button>
+                          </>
+                        )}
                       </li>
                     ))}
                   </ul>
-                )}
-
-                {card.legs.length === 1 && card.legs[0].tie && (
-                  <p className="fine">Whole-number line · exact tie returns your stake.</p>
                 )}
 
                 {!!card.warnings.length && (
@@ -516,7 +758,11 @@ export function ScreenshotEntry({
                   <>
                     <div className="form-grid">
                       <label
-                        className={card.missingFields.includes('quantity') ? 'missing-field' : ''}
+                        className={
+                          card.missingFields.includes('quantity') || sellBlocked
+                            ? 'missing-field'
+                            : ''
+                        }
                       >
                         {card.kind === 'prediction'
                           ? 'Contracts (payout $)'
@@ -527,16 +773,21 @@ export function ScreenshotEntry({
                           inputMode="decimal"
                           value={card.quantity}
                           disabled={posting}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const stillOver = isSellBlocked({ ...card, quantity: val });
                             updateCard(
                               card.id,
                               {
-                                quantity: e.target.value,
+                                quantity: val,
                                 missingFields: card.missingFields.filter((f) => f !== 'quantity'),
+                                warnings: stillOver
+                                  ? card.warnings
+                                  : card.warnings.filter((w) => !w.includes('You only hold')),
                               },
                               true,
-                            )
-                          }
+                            );
+                          }}
                         />
                       </label>
                       <label
@@ -578,15 +829,76 @@ export function ScreenshotEntry({
                           }
                         />
                       </div>
-                      <label>
+                      <label className={card.missingFields.includes('time') ? 'missing-field' : ''}>
                         Execution time
                         <input
                           type="datetime-local"
                           value={card.timeLocal}
                           disabled={posting}
-                          onChange={(e) => updateCard(card.id, { timeLocal: e.target.value }, true)}
+                          onChange={(e) =>
+                            updateCard(
+                              card.id,
+                              {
+                                timeLocal: e.target.value,
+                                missingFields: card.missingFields.filter((f) => f !== 'time'),
+                              },
+                              true,
+                            )
+                          }
+                        />
+                        {!card.timeLocal && (
+                          <button
+                            type="button"
+                            className="quiet"
+                            onClick={() =>
+                              updateCard(
+                                card.id,
+                                {
+                                  timeLocal: localNow(),
+                                  missingFields: card.missingFields.filter((f) => f !== 'time'),
+                                },
+                                true,
+                              )
+                            }
+                          >
+                            Use now
+                          </button>
+                        )}
+                      </label>
+                    </div>
+                    <div className="form-grid">
+                      <label>
+                        Fee (USD)
+                        <input
+                          inputMode="decimal"
+                          value={card.fee}
+                          disabled={posting}
+                          onChange={(e) => updateCard(card.id, { fee: e.target.value }, true)}
                         />
                       </label>
+                      {card.kind === 'perp' && card.action === 'buy' && (
+                        <label
+                          className={card.missingFields.includes('leverage') ? 'missing-field' : ''}
+                        >
+                          Leverage (1–1000)
+                          <input
+                            inputMode="decimal"
+                            value={card.leverage}
+                            disabled={posting}
+                            placeholder="e.g. 5"
+                            onChange={(e) =>
+                              updateCard(
+                                card.id,
+                                {
+                                  leverage: e.target.value,
+                                  missingFields: card.missingFields.filter((f) => f !== 'leverage'),
+                                },
+                                true,
+                              )
+                            }
+                          />
+                        </label>
+                      )}
                     </div>
                     {preview && <p className="entry-preview">{preview}</p>}
                   </>
@@ -600,9 +912,16 @@ export function ScreenshotEntry({
                         <button
                           type="button"
                           className="quiet"
-                          onClick={() => updateCard(card.id, { choosing: !card.choosing })}
+                          onClick={() =>
+                            updateCard(card.id, {
+                              choosingLeg: card.choosingLeg === -1 ? null : -1,
+                              lookupInput: '',
+                              lookupResults: [],
+                              lookupError: '',
+                            })
+                          }
                         >
-                          {card.choosing ? 'Hide contracts' : 'Choose another contract'}
+                          {card.choosingLeg === -1 ? 'Hide contracts' : 'Choose another contract'}
                         </button>
                       )}
                     <button
@@ -615,8 +934,14 @@ export function ScreenshotEntry({
                   </div>
                 )}
 
-                {card.choosing && !card.posted && (
+                {card.choosingLeg !== null && !card.posted && (
                   <div className="contract-picker">
+                    {card.choosingLeg >= 0 && (
+                      <p className="fine">
+                        Choosing contract for leg {card.choosingLeg + 1}:{' '}
+                        <b>{card.legs[card.choosingLeg]?.bet}</b>
+                      </p>
+                    )}
                     <div className="contract-picker-search">
                       <input
                         value={card.lookupInput}
@@ -636,30 +961,43 @@ export function ScreenshotEntry({
                     {card.lookupError && <p className="notice error">{card.lookupError}</p>}
                     {!!contractChoices.length && (
                       <div className="contract-list">
-                        {contractChoices.map((alt) => (
-                          <div className="contract-row" key={alt.ticker}>
-                            <span>
-                              {alt.yesLabel || alt.title}
-                              <small>{alt.ticker}</small>
-                            </span>
-                            {(['yes', 'no'] as const).map((o) => (
-                              <button
-                                type="button"
-                                key={o}
-                                className={
-                                  card.instrument?.providerId === alt.ticker &&
-                                  card.instrument?.outcome === o
-                                    ? 'active'
-                                    : ''
-                                }
-                                onClick={() => chooseContract(card, alt, o)}
-                              >
-                                {o.toUpperCase()}{' '}
-                                <b>{cents(o === 'yes' ? alt.yesAsk : alt.noAsk)}</b>
-                              </button>
-                            ))}
-                          </div>
-                        ))}
+                        {contractChoices.map((alt) => {
+                          const currentTicker =
+                            card.choosingLeg !== null && card.choosingLeg >= 0
+                              ? card.legs[card.choosingLeg]?.ticker
+                              : card.instrument?.providerId;
+                          const currentOutcome =
+                            card.choosingLeg !== null && card.choosingLeg >= 0
+                              ? card.legs[card.choosingLeg]?.outcome
+                              : card.instrument?.outcome;
+                          return (
+                            <div className="contract-row" key={alt.ticker}>
+                              <span>
+                                {alt.yesLabel || alt.title}
+                                <small>{alt.ticker}</small>
+                              </span>
+                              {(['yes', 'no'] as const).map((o) => (
+                                <button
+                                  type="button"
+                                  key={o}
+                                  className={
+                                    currentTicker === alt.ticker && currentOutcome === o
+                                      ? 'active'
+                                      : ''
+                                  }
+                                  onClick={() =>
+                                    card.choosingLeg !== null && card.choosingLeg >= 0
+                                      ? chooseParlayLeg(card, card.choosingLeg, alt, o)
+                                      : chooseContract(card, alt, o)
+                                  }
+                                >
+                                  {o.toUpperCase()}{' '}
+                                  <b>{cents(o === 'yes' ? alt.yesAsk : alt.noAsk)}</b>
+                                </button>
+                              ))}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>

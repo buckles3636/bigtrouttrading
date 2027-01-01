@@ -18,6 +18,8 @@ describe('screenshot entry integration', { skip }, () => {
   let fakeOpenAI: ReturnType<typeof createServer>;
   let fakeKalshi: ReturnType<typeof createServer>;
   let openaiDelayMs = 0;
+  let openaiCalls = 0;
+  let customExtractResponse: any = null;
   let player: Client;
   let playerId: string;
   const SECRET_KEY = 'sk-test-never-leak-99999';
@@ -27,8 +29,50 @@ describe('screenshot entry integration', { skip }, () => {
       let body = '';
       req.on('data', (c) => (body += c));
       req.on('end', async () => {
+        openaiCalls++;
         if (openaiDelayMs > 0) await new Promise((r) => setTimeout(r, openaiDelayMs));
         res.setHeader('Content-Type', 'application/json');
+        const isPick = body.includes('pick_kalshi_contract');
+        const payload = isPick
+          ? body.includes('pick_kalshi_contracts_batch')
+            ? { picks: [] }
+            : { ticker: null, outcome: null, reason: '' }
+          : (customExtractResponse ?? {
+              trades: [
+                {
+                  app: 'DraftKings',
+                  action: 'buy',
+                  type: 'sports_bet',
+                  symbol: null,
+                  exactWording: 'Jaguars -6.5',
+                  teamsOrPlayer: ['Washington Commanders', 'Jacksonville Jaguars'],
+                  pickedTeamOrPlayer: 'Jacksonville Jaguars',
+                  league: 'NFL',
+                  market: 'spread',
+                  stat: null,
+                  period: 'full_game',
+                  line: -6.5,
+                  overUnder: null,
+                  side: null,
+                  eventDate: '2027-01-02',
+                  optionExpiry: null,
+                  optionStrike: null,
+                  optionType: null,
+                  stake: 50,
+                  odds: -110,
+                  payout: 95.45,
+                  toWin: null,
+                  quantity: null,
+                  price: null,
+                  fee: 0,
+                  time: '2027-01-01T12:00:00Z',
+                  status: 'open',
+                  bonusBet: false,
+                  legs: [],
+                },
+              ],
+              warnings: [],
+            });
         res.end(
           JSON.stringify({
             status: 'completed',
@@ -36,47 +80,7 @@ describe('screenshot entry integration', { skip }, () => {
             output: [
               {
                 type: 'message',
-                content: [
-                  {
-                    type: 'output_text',
-                    text: JSON.stringify({
-                      trades: [
-                        {
-                          app: 'DraftKings',
-                          action: 'buy',
-                          type: 'sports_bet',
-                          symbol: null,
-                          exactWording: 'Jaguars -6.5',
-                          teamsOrPlayer: ['Washington Commanders', 'Jacksonville Jaguars'],
-                          pickedTeamOrPlayer: 'Jacksonville Jaguars',
-                          league: 'NFL',
-                          market: 'spread',
-                          stat: null,
-                          period: 'full_game',
-                          line: -6.5,
-                          overUnder: null,
-                          side: null,
-                          eventDate: '2027-01-02',
-                          optionExpiry: null,
-                          optionStrike: null,
-                          optionType: null,
-                          stake: 50,
-                          odds: -110,
-                          payout: 95.45,
-                          toWin: null,
-                          quantity: null,
-                          price: null,
-                          fee: 0,
-                          time: null,
-                          status: 'open',
-                          bonusBet: false,
-                          legs: [],
-                        },
-                      ],
-                      warnings: [],
-                    }),
-                  },
-                ],
+                content: [{ type: 'output_text', text: JSON.stringify(payload) }],
               },
             ],
           }),
@@ -262,5 +266,124 @@ describe('screenshot entry integration', { skip }, () => {
       "SELECT 1 FROM screenshot_usage WHERE day < (now() AT TIME ZONE 'UTC')::date - 35",
     );
     assert.equal(oldRows.rowCount, 0);
+  });
+
+  test('interrupted reads release concurrency slots, 4x3MB uploads succeed, and 20-leg parlay caps AI calls', async () => {
+    const cookie = [...player.cookies].map(([k, v]) => `${k}=${v}`).join('; ');
+
+    // D15a: Two reads aborted mid-AI-call must release both slots cleanly.
+    openaiDelayMs = 800;
+    try {
+      const aborts = [new AbortController(), new AbortController()];
+      const reqs = aborts.map((ac) =>
+        fetch(`${stack.origin}/api/screenshot-trades/read`, {
+          method: 'POST',
+          signal: ac.signal,
+          headers: { Origin: stack.origin, 'Content-Type': 'application/json', Cookie: cookie },
+          body: JSON.stringify({ images: [tinyJpegBase64()] }),
+        }).catch(() => null),
+      );
+      await new Promise((r) => setTimeout(r, 150));
+      aborts.forEach((ac) => ac.abort());
+      await Promise.all(reqs);
+    } finally {
+      openaiDelayMs = 0;
+    }
+
+    // D15b: Aborted mid-upload before body finishes must also release its slot.
+    await new Promise<void>((resolve) => {
+      const u = new URL(stack.origin);
+      const sock = createConnection({ host: u.hostname, port: Number(u.port) }, () => {
+        sock.write(
+          `POST /api/screenshot-trades/read HTTP/1.1\r\n` +
+            `Host: ${u.host}\r\n` +
+            `Origin: ${stack.origin}\r\n` +
+            `Cookie: ${cookie}\r\n` +
+            `Content-Type: application/json\r\n` +
+            `Content-Length: 5000000\r\n\r\n` +
+            `{"images":["partial`,
+        );
+        setTimeout(() => {
+          sock.destroy();
+          resolve();
+        }, 100);
+      });
+      sock.on('error', () => resolve());
+    });
+    await new Promise((r) => setTimeout(r, 200));
+
+    // Next read MUST succeed with 200 (slots were not leaked)!
+    const afterAbort = await player.call('screenshot-trades/read', { images: [tinyJpegBase64()] });
+    assert.equal(afterAbort.status, 200);
+
+    // D17: 4 x ~2.9 MB valid PNG images (just under 12 MB raw = ~16 MB base64 + JSON framing) must return 200, not 413!
+    const bigPng = Buffer.alloc(2_900_000, 7);
+    Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').copy(bigPng);
+    bigPng.writeUInt32BE(1000, 16);
+    bigPng.writeUInt32BE(2000, 20);
+    bigPng.write('IDAT', 37, 'ascii');
+    const b64 = bigPng.toString('base64');
+    const bigRes = await player.call('screenshot-trades/read', { images: [b64, b64, b64, b64] });
+    assert.equal(bigRes.status, 200);
+
+    // D16: 20-leg parlay with undecided legs makes at most 3 paid OpenAI calls (1 extract + <= 2 batched picks).
+    openaiCalls = 0;
+    const undecidedLeg = {
+      exactWording: 'Fed rate decision',
+      teamsOrPlayer: [],
+      pickedTeamOrPlayer: null,
+      league: null,
+      market: 'economics',
+      stat: null,
+      period: null,
+      line: null,
+      overUnder: null,
+      side: null,
+      eventDate: null,
+      symbol: null,
+    };
+    customExtractResponse = {
+      warnings: [],
+      trades: [
+        {
+          app: 'DraftKings',
+          action: 'buy',
+          type: 'parlay',
+          symbol: null,
+          exactWording: '20-leg parlay',
+          teamsOrPlayer: [],
+          pickedTeamOrPlayer: null,
+          league: null,
+          market: null,
+          stat: null,
+          period: null,
+          line: null,
+          overUnder: null,
+          side: null,
+          eventDate: null,
+          optionExpiry: null,
+          optionStrike: null,
+          optionType: null,
+          stake: 10,
+          odds: 900,
+          payout: 100,
+          toWin: null,
+          quantity: null,
+          price: null,
+          fee: 0,
+          time: '2027-01-01T12:00:00Z',
+          status: 'open',
+          bonusBet: false,
+          legs: Array(20).fill(undecidedLeg),
+        },
+      ],
+    };
+    try {
+      const p20 = await player.call('screenshot-trades/read', { images: [tinyJpegBase64()] });
+      assert.equal(p20.status, 200);
+      assert.ok(openaiCalls <= 3, `Expected <= 3 paid AI calls, got ${openaiCalls}`);
+    } finally {
+      customExtractResponse = null;
+    }
   });
 });

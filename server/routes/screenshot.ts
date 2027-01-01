@@ -13,7 +13,8 @@ import { currentUser, requireUser } from '../session.ts';
 export const SCREENSHOT_USER_DAILY_LIMIT = 20;
 export const SCREENSHOT_GLOBAL_DAILY_LIMIT = 100;
 const MAX_CONCURRENT_READS = 2;
-const READ_BODY_LIMIT = 16 * 1024 * 1024;
+// 12 MB decoded images = 16 MB base64; allow 18 MB total for JSON/data-URL framing.
+const READ_BODY_LIMIT = 18 * 1024 * 1024;
 const QUOTA_LOCK_ID = 20260930;
 
 export async function getScreenshotQuota(userId: string, pool: pg.Pool = db) {
@@ -71,12 +72,21 @@ export async function reserveScreenshotAttempt(userId: string, pool: pg.Pool = d
 export function screenshotRoutes(app: FastifyInstance, allowedOrigins: ReadonlySet<string>) {
   let activeReads = 0;
   const admitted = new WeakSet<FastifyRequest>();
+  const inHandler = new WeakSet<FastifyRequest>();
   const release = (req: FastifyRequest) => {
     if (admitted.delete(req)) activeReads--;
   };
-  app.addHook('onResponse', async (req) => release(req));
-  app.addHook('onRequestAbort', async (req) => release(req));
-  app.addHook('onTimeout', async (req) => release(req));
+  // Release immediately if upload aborts or body parsing fails before the route handler runs.
+  // Once the handler starts, its own try/finally owns the slot until all work ends.
+  app.addHook('onRequestAbort', async (req) => {
+    if (!inHandler.has(req)) release(req);
+  });
+  app.addHook('onResponse', async (req) => {
+    if (!inHandler.has(req)) release(req);
+  });
+  app.addHook('onError', async (req) => {
+    if (!inHandler.has(req)) release(req);
+  });
 
   app.get('/api/screenshot-trades/status', async (req) => {
     const user = await requireUser(req);
@@ -129,26 +139,49 @@ export function screenshotRoutes(app: FastifyInstance, allowedOrigins: ReadonlyS
         req.raw.setTimeout(95_000);
       },
     },
-    async (req) => {
-      const user = await requireUser(req);
-      const body = req.body as { images?: unknown } | undefined;
-      const images = validateScreenshotImages(body?.images);
-      const quota = await reserveScreenshotAttempt(user.id);
-
-      const extracted = await extractTradesFromImages(images);
-      const [ownEvents, marks] = await Promise.all([events(db, user.id), quotes(db)]);
-      const portfolio = calculate(ownEvents, config.terms, marks);
-      const trades = await buildReviewCards(extracted.trades, {
-        ownEvents,
-        holdings: portfolio.holdings,
-        alpacaConfigured: config.alpaca.configured,
-      });
-
-      return {
-        trades,
-        warnings: extracted.warnings,
-        quota,
+    async (req, reply) => {
+      inHandler.add(req);
+      const ac = new AbortController();
+      const onClose = () => {
+        if (!reply.raw.writableEnded) ac.abort();
       };
+      reply.raw.once('close', onClose);
+      const deadlineMs = Date.now() + 80_000;
+      try {
+        const user = await requireUser(req);
+        const body = req.body as { images?: unknown } | undefined;
+        const images = validateScreenshotImages(body?.images);
+        const quota = await reserveScreenshotAttempt(user.id);
+
+        const extracted = await extractTradesFromImages(images, {
+          signal: ac.signal,
+          timeoutMs: Math.max(5_000, deadlineMs - Date.now()),
+        });
+        const [ownEvents, marks] = await Promise.all([events(db, user.id), quotes(db)]);
+        const portfolio = calculate(ownEvents, config.terms, marks);
+        const trades = await buildReviewCards(
+          extracted.trades,
+          {
+            ownEvents,
+            holdings: portfolio.holdings,
+            alpacaConfigured: config.alpaca.configured,
+          },
+          {
+            signal: ac.signal,
+            openai: { signal: ac.signal },
+            deadlineMs,
+          },
+        );
+
+        return {
+          trades,
+          warnings: extracted.warnings,
+          quota,
+        };
+      } finally {
+        reply.raw.off('close', onClose);
+        release(req);
+      }
     },
   );
 }

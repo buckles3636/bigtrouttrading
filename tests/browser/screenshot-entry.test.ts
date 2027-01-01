@@ -289,4 +289,299 @@ describe('screenshot entry UI', () => {
     assert.deepEqual(errors, []);
     await page.close();
   });
+
+  test('discloses whole-line contracts, keeps bet on manual pick, fixes one parlay leg, shows fee, and blocks oversell', async () => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const postedEvents: any[] = [];
+
+    await page.route('**/api/**', (route) => {
+      const name = new URL(route.request().url()).pathname.replace(/^.*\/api\//, '');
+      if (name === 'config')
+        return route.fulfill({
+          json: {
+            sandbox: false,
+            competition: {
+              start: '2026-09-29T17:00:00Z',
+              end: '2027-12-29T18:00:00Z',
+              timezone: 'America/Chicago',
+            },
+            stake: '100',
+            rebuyBelow: '20',
+          },
+        });
+      if (name === 'rules') return route.fulfill({ json: { text: '# Rules', version: 'v' } });
+      if (name === 'screenshot-trades/status')
+        return route.fulfill({ json: { enabled: true, dailyLimit: 20, used: 0, remaining: 20 } });
+      if (name === 'screenshot-trades/read') {
+        return route.fulfill({
+          json: {
+            warnings: [],
+            quota: { dailyLimit: 20, used: 1, remaining: 19 },
+            trades: [
+              // C11 & C12: whole-number line with real contract + tie names, and a fee
+              {
+                id: 'card-whole',
+                selected: true,
+                action: 'buy',
+                kind: 'prediction',
+                platform: 'DraftKings',
+                bet: 'Jaguars -3',
+                matchQuality: 'exact',
+                closestNote: null,
+                instrument: {
+                  id: 'kalshi:legs:abc',
+                  label: 'Jaguars -3 · Jacksonville wins by over 3.5 points',
+                  kind: 'prediction',
+                  multiplier: '1',
+                  currency: 'USD',
+                  provider: 'kalshi',
+                  providerId: 'LEGS-ABC',
+                  legs: [
+                    {
+                      ticker: 'KXNFLSPREAD-JAC4',
+                      outcome: 'yes',
+                      bet: 'Jaguars -3',
+                      tie: { ticker: 'KXNFLSPREAD-JAC3', outcome: 'yes' },
+                    },
+                  ],
+                  stakeBack: '0.52',
+                },
+                quantity: '96.15',
+                price: '0.52',
+                fee: '1.50',
+                leverage: '',
+                stake: '50',
+                payout: '96.15',
+                odds: '-108',
+                executedAt: new Date().toISOString(),
+                executedLocal: null,
+                maxSellQuantity: null,
+                livePrice: '0.53',
+                liveSource: 'Kalshi',
+                status: 'open',
+                bonusBet: false,
+                alreadyDecided: false,
+                warnings: [],
+                missingFields: [],
+                legs: [
+                  {
+                    bet: 'Jaguars -3',
+                    matchQuality: 'exact',
+                    closestNote: null,
+                    ticker: 'KXNFLSPREAD-JAC4',
+                    outcome: 'yes',
+                    title: 'Jacksonville wins by over 3.5 points',
+                    yesAsk: '0.53',
+                    noAsk: '0.48',
+                    yesBid: '0.51',
+                    noBid: '0.46',
+                    tie: {
+                      ticker: 'KXNFLSPREAD-JAC3',
+                      outcome: 'yes',
+                      title: 'Jacksonville wins by over 2.5 points',
+                    },
+                    alternatives: [],
+                  },
+                ],
+                alternatives: [
+                  {
+                    ticker: 'KXNFLSPREAD-JAC5',
+                    title: 'Jacksonville wins by over 4.5 points',
+                    yesLabel: 'Jacksonville wins by over 4.5 points',
+                    yesAsk: '0.46',
+                    noAsk: '0.55',
+                  },
+                ],
+                prefill: {
+                  kind: 'prediction',
+                  symbol: 'KXNFLSPREAD-JAC4',
+                  side: 'buy',
+                  price: '0.52',
+                  quantity: '96.15',
+                  platform: 'DraftKings',
+                },
+              },
+              // C14: 2-leg parlay with one unmatched leg
+              {
+                id: 'card-parlay',
+                selected: false,
+                action: 'buy',
+                kind: 'prediction',
+                platform: 'DraftKings',
+                bet: '2-leg parlay',
+                matchQuality: 'none',
+                closestNote: null,
+                instrument: null,
+                quantity: '100',
+                price: '0.25',
+                fee: '0',
+                leverage: '',
+                stake: '25',
+                payout: '100',
+                odds: '+300',
+                executedAt: new Date().toISOString(),
+                executedLocal: null,
+                maxSellQuantity: null,
+                livePrice: null,
+                liveSource: null,
+                status: 'open',
+                bonusBet: false,
+                alreadyDecided: false,
+                warnings: [
+                  'One or more parlay legs had no matching Kalshi contract. Choose a contract for each leg.',
+                ],
+                missingFields: ['contract'],
+                legs: [
+                  {
+                    bet: 'Jaguars ML',
+                    matchQuality: 'exact',
+                    closestNote: null,
+                    ticker: 'KXNFLGAME-JAC',
+                    outcome: 'yes',
+                    title: 'Jacksonville wins',
+                    yesAsk: '0.60',
+                    noAsk: '0.41',
+                    yesBid: '0.59',
+                    noBid: '0.40',
+                    tie: null,
+                    alternatives: [],
+                  },
+                  {
+                    bet: 'Bruins ML',
+                    matchQuality: 'none',
+                    closestNote: null,
+                    ticker: null,
+                    outcome: null,
+                    title: null,
+                    yesAsk: null,
+                    noAsk: null,
+                    yesBid: null,
+                    noBid: null,
+                    tie: null,
+                    alternatives: [
+                      {
+                        ticker: 'KXNHLGAME-BOS',
+                        title: 'Boston Bruins win',
+                        yesLabel: 'Boston Bruins win',
+                        yesAsk: '0.54',
+                        noAsk: '0.47',
+                      },
+                    ],
+                  },
+                ],
+                alternatives: [],
+                prefill: {
+                  kind: 'prediction',
+                  symbol: '',
+                  side: 'buy',
+                  price: '0.25',
+                  quantity: '100',
+                  platform: 'DraftKings',
+                },
+              },
+              // B9: Sell exceeding holding (blocked checkbox)
+              {
+                id: 'card-oversell',
+                selected: false,
+                action: 'sell',
+                kind: 'stock',
+                platform: 'Robinhood',
+                bet: null,
+                matchQuality: 'exact',
+                closestNote: null,
+                instrument: {
+                  id: 'stock:alpaca:AAPL',
+                  label: 'AAPL',
+                  kind: 'stock',
+                  multiplier: '1',
+                  currency: 'USD',
+                  provider: 'alpaca',
+                  providerId: 'AAPL',
+                },
+                quantity: '10',
+                price: '200',
+                fee: '0',
+                leverage: '',
+                stake: '',
+                payout: '',
+                odds: '',
+                executedAt: new Date().toISOString(),
+                executedLocal: null,
+                maxSellQuantity: '5',
+                livePrice: null,
+                liveSource: 'Alpaca',
+                status: 'open',
+                bonusBet: false,
+                alreadyDecided: false,
+                warnings: ['You only hold 5 — reduce the quantity before posting.'],
+                missingFields: [],
+                legs: [],
+                alternatives: [],
+                prefill: {
+                  kind: 'stock',
+                  symbol: 'AAPL',
+                  side: 'sell',
+                  price: '200',
+                  quantity: '10',
+                  platform: 'Robinhood',
+                },
+              },
+            ],
+          },
+        });
+      }
+      if (name === 'events') {
+        postedEvents.push(route.request().postDataJSON());
+        return route.fulfill({ json: { id: 'ev-ok' } });
+      }
+      return route.fulfill({ json: makePond(true) });
+    });
+
+    await page.goto(url);
+    await page.getByRole('button', { name: '+ Publish a trade' }).click();
+    await page.locator('.screenshot-drop input[type="file"]').setInputFiles({
+      name: 'bet.png',
+      mimeType: 'image/png',
+      buffer: TINY_PNG,
+    });
+    await page.getByRole('button', { name: /Read screenshot/ }).click();
+
+    // C12: Whole-number card names both the main contract AND the tie contract, and shows fee in preview
+    await expect(page.getByText(/Jacksonville wins by over 3\.5 points/)).toBeVisible();
+    await expect(
+      page.getByText(/Tie contract:.*Jacksonville wins by over 2\.5 points/),
+    ).toBeVisible();
+    await expect(page.getByText(/\+ \$1\.50 fee/)).toBeVisible();
+
+    // B9: Oversell card checkbox is disabled until quantity is reduced
+    const oversellCard = page.locator('.review-card').nth(2);
+    await expect(oversellCard.locator('input[type="checkbox"]')).toBeDisabled();
+
+    // C11: Manually switching contract changes badge to "Chosen", drops tie promise, and preserves card.bet!
+    const wholeCard = page.locator('.review-card').nth(0);
+    await wholeCard.getByRole('button', { name: 'Choose another contract' }).click();
+    await wholeCard.locator('.contract-row button', { hasText: 'YES' }).click();
+    await expect(wholeCard.locator('.review-badge')).toHaveText('Chosen');
+    await expect(wholeCard.getByText(/exact tie returns your stake/)).toHaveCount(0);
+
+    // C14: Pick the unmatched 2nd leg of the parlay inline
+    const parlayCard = page.locator('.review-card').nth(1);
+    await parlayCard.getByRole('button', { name: 'Choose leg' }).click();
+    await parlayCard.locator('.contract-row button', { hasText: 'YES' }).click();
+    await expect(parlayCard.locator('.review-badge')).toHaveText('Chosen');
+
+    // Publish both ready cards (whole->chosen single + fixed 2-leg parlay)
+    await page.getByRole('button', { name: /Publish 2 trades to the tape/ }).click();
+    await page.locator('.modal').waitFor({ state: 'detached' });
+
+    assert.equal(postedEvents.length, 2);
+    // C11: Real bet preserved on chosen single contract, fee preserved
+    assert.equal(postedEvents[0].data.bet, 'Jaguars -3');
+    assert.equal(postedEvents[0].data.fee, '1.5');
+    assert.equal(postedEvents[0].data.instrument.providerId, 'KXNFLSPREAD-JAC5');
+    // C14: Parlay posted with both legs
+    assert.equal(postedEvents[1].data.instrument.legs.length, 2);
+    assert.equal(postedEvents[1].data.instrument.legs[1].ticker, 'KXNHLGAME-BOS');
+    await page.close();
+  });
 });

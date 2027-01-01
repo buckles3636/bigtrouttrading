@@ -83,106 +83,57 @@ const MARKET_ENUM = [
   null,
 ];
 
+const LEG_PROPERTIES = {
+  exactWording: { type: ['string', 'null'] },
+  teamsOrPlayer: { type: 'array', items: { type: 'string' } },
+  pickedTeamOrPlayer: { type: ['string', 'null'] },
+  league: { type: ['string', 'null'] },
+  market: { type: ['string', 'null'], enum: MARKET_ENUM },
+  stat: { type: ['string', 'null'] },
+  period: { type: ['string', 'null'] },
+  line: { type: ['number', 'null'] },
+  overUnder: { type: ['string', 'null'], enum: ['over', 'under', null] },
+  side: { type: ['string', 'null'], enum: ['yes', 'no', null] },
+  eventDate: { type: ['string', 'null'] },
+  symbol: { type: ['string', 'null'] },
+};
+
+const LEG_REQUIRED = Object.keys(LEG_PROPERTIES);
+
 const LEG_SCHEMA = {
   type: 'object',
-  properties: {
-    exactWording: { type: ['string', 'null'] },
-    teamsOrPlayer: { type: 'array', items: { type: 'string' } },
-    pickedTeamOrPlayer: { type: ['string', 'null'] },
-    league: { type: ['string', 'null'] },
-    market: { type: ['string', 'null'], enum: MARKET_ENUM },
-    stat: { type: ['string', 'null'] },
-    period: { type: ['string', 'null'] },
-    line: { type: ['number', 'null'] },
-    overUnder: { type: ['string', 'null'], enum: ['over', 'under', null] },
-    side: { type: ['string', 'null'], enum: ['yes', 'no', null] },
-    eventDate: { type: ['string', 'null'] },
-    symbol: { type: ['string', 'null'] },
-  },
-  required: [
-    'exactWording',
-    'teamsOrPlayer',
-    'pickedTeamOrPlayer',
-    'league',
-    'market',
-    'stat',
-    'period',
-    'line',
-    'overUnder',
-    'side',
-    'eventDate',
-    'symbol',
-  ],
+  properties: LEG_PROPERTIES,
+  required: LEG_REQUIRED,
   additionalProperties: false,
+};
+
+const TRADE_EXTRA_PROPERTIES = {
+  app: { type: ['string', 'null'] },
+  action: { type: ['string', 'null'], enum: ['buy', 'sell', null] },
+  type: {
+    type: 'string',
+    enum: ['stock', 'etf', 'option', 'crypto', 'perp', 'prediction', 'sports_bet', 'parlay'],
+  },
+  optionExpiry: { type: ['string', 'null'] },
+  optionStrike: { type: ['number', 'null'] },
+  optionType: { type: ['string', 'null'], enum: ['call', 'put', null] },
+  stake: { type: ['number', 'null'] },
+  odds: { type: ['number', 'null'] },
+  payout: { type: ['number', 'null'] },
+  toWin: { type: ['number', 'null'] },
+  quantity: { type: ['number', 'null'] },
+  price: { type: ['number', 'null'] },
+  fee: { type: ['number', 'null'] },
+  time: { type: ['string', 'null'] },
+  status: { type: ['string', 'null'], enum: ['open', 'won', 'lost', 'cashed_out', null] },
+  bonusBet: { type: 'boolean' },
+  legs: { type: 'array', items: LEG_SCHEMA },
 };
 
 const TRADE_SCHEMA = {
   type: 'object',
-  properties: {
-    app: { type: ['string', 'null'] },
-    action: { type: ['string', 'null'], enum: ['buy', 'sell', null] },
-    type: {
-      type: 'string',
-      enum: ['stock', 'etf', 'option', 'crypto', 'perp', 'prediction', 'sports_bet', 'parlay'],
-    },
-    symbol: { type: ['string', 'null'] },
-    exactWording: { type: ['string', 'null'] },
-    teamsOrPlayer: { type: 'array', items: { type: 'string' } },
-    pickedTeamOrPlayer: { type: ['string', 'null'] },
-    league: { type: ['string', 'null'] },
-    market: { type: ['string', 'null'], enum: MARKET_ENUM },
-    stat: { type: ['string', 'null'] },
-    period: { type: ['string', 'null'] },
-    line: { type: ['number', 'null'] },
-    overUnder: { type: ['string', 'null'], enum: ['over', 'under', null] },
-    side: { type: ['string', 'null'], enum: ['yes', 'no', null] },
-    eventDate: { type: ['string', 'null'] },
-    optionExpiry: { type: ['string', 'null'] },
-    optionStrike: { type: ['number', 'null'] },
-    optionType: { type: ['string', 'null'], enum: ['call', 'put', null] },
-    stake: { type: ['number', 'null'] },
-    odds: { type: ['number', 'null'] },
-    payout: { type: ['number', 'null'] },
-    toWin: { type: ['number', 'null'] },
-    quantity: { type: ['number', 'null'] },
-    price: { type: ['number', 'null'] },
-    fee: { type: ['number', 'null'] },
-    time: { type: ['string', 'null'] },
-    status: { type: ['string', 'null'], enum: ['open', 'won', 'lost', 'cashed_out', null] },
-    bonusBet: { type: 'boolean' },
-    legs: { type: 'array', items: LEG_SCHEMA },
-  },
-  required: [
-    'app',
-    'action',
-    'type',
-    'symbol',
-    'exactWording',
-    'teamsOrPlayer',
-    'pickedTeamOrPlayer',
-    'league',
-    'market',
-    'stat',
-    'period',
-    'line',
-    'overUnder',
-    'side',
-    'eventDate',
-    'optionExpiry',
-    'optionStrike',
-    'optionType',
-    'stake',
-    'odds',
-    'payout',
-    'toWin',
-    'quantity',
-    'price',
-    'fee',
-    'time',
-    'status',
-    'bonusBet',
-    'legs',
-  ],
+  properties: { ...TRADE_EXTRA_PROPERTIES, ...LEG_PROPERTIES },
+  required: [...Object.keys(TRADE_EXTRA_PROPERTIES), ...LEG_REQUIRED],
   additionalProperties: false,
 };
 
@@ -246,12 +197,35 @@ Rules:
 - If multiple lines exist for the same game/market/team/player/direction, pick the closest line (on equal distance pick the stricter line with the same winning condition).
 - Return null if none of the candidates is the same kind of bet.`;
 
+const BATCH_PICK_SCHEMA = {
+  type: 'object',
+  properties: {
+    picks: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          ticker: { type: ['string', 'null'] },
+          outcome: { type: ['string', 'null'], enum: ['yes', 'no', null] },
+          reason: { type: 'string' },
+        },
+        required: ['id', 'ticker', 'outcome', 'reason'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['picks'],
+  additionalProperties: false,
+};
+
 export type OpenAIOptions = {
   apiKey?: string;
   apiUrl?: string;
   model?: string;
   request?: typeof fetch;
   timeoutMs?: number;
+  signal?: AbortSignal;
 };
 
 async function callResponsesApi<T>(
@@ -270,6 +244,9 @@ async function callResponsesApi<T>(
 
   let response: Response;
   try {
+    const sig = options.signal
+      ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
+      : AbortSignal.timeout(timeoutMs);
     response = await request(apiUrl, {
       method: 'POST',
       headers: {
@@ -292,7 +269,7 @@ async function callResponsesApi<T>(
           },
         },
       }),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: sig,
       redirect: 'error',
     });
   } catch (err) {
@@ -385,29 +362,10 @@ function sanitizeTrade(raw: any): ExtractedTrade {
   const type = validTypes.has(raw?.type) ? raw.type : 'sports_bet';
   const legs = Array.isArray(raw?.legs) ? raw.legs.slice(0, 20).map(sanitizeLeg) : [];
   return {
+    ...sanitizeLeg(raw),
     app: clip(raw?.app, 80),
     action: raw?.action === 'buy' || raw?.action === 'sell' ? raw.action : null,
     type,
-    symbol: clip(raw?.symbol, 140),
-    exactWording: clip(raw?.exactWording, 200),
-    teamsOrPlayer: Array.isArray(raw?.teamsOrPlayer)
-      ? raw.teamsOrPlayer
-          .map((x: unknown) => clip(x, 80))
-          .filter((x: string | null): x is string => !!x)
-          .slice(0, 6)
-      : [],
-    pickedTeamOrPlayer: clip(raw?.pickedTeamOrPlayer, 80),
-    league: clip(raw?.league, 40),
-    market: MARKET_ENUM.includes(raw?.market) ? raw.market : null,
-    stat: clip(raw?.stat, 60),
-    period: clip(raw?.period, 30),
-    line: num(raw?.line),
-    overUnder: raw?.overUnder === 'over' || raw?.overUnder === 'under' ? raw.overUnder : null,
-    side: raw?.side === 'yes' || raw?.side === 'no' ? raw.side : null,
-    eventDate:
-      typeof raw?.eventDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.eventDate.trim())
-        ? raw.eventDate.trim()
-        : null,
     optionExpiry:
       typeof raw?.optionExpiry === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.optionExpiry.trim())
         ? raw.optionExpiry.trim()
@@ -513,4 +471,62 @@ export async function pickCandidateContract(
     reason: clip(parsed?.reason, 200) ?? '',
     usage,
   };
+}
+
+/** Resolves multiple undecided legs in a single paid OpenAI call (keeps multi-leg parlays fast & bounded). */
+export async function pickCandidateContractsBatch(
+  items: readonly { id: string; bet: ExtractedLeg; candidates: readonly CandidateSummary[] }[],
+  options: OpenAIOptions = {},
+): Promise<Map<string, { ticker: string | null; outcome: 'yes' | 'no' | null; reason: string }>> {
+  const out = new Map<
+    string,
+    { ticker: string | null; outcome: 'yes' | 'no' | null; reason: string }
+  >();
+  if (!items.length) return out;
+  if (items.length === 1) {
+    const one = await pickCandidateContract(items[0].bet, items[0].candidates, options);
+    out.set(items[0].id, { ticker: one.ticker, outcome: one.outcome, reason: one.reason });
+    return out;
+  }
+  const payload = items.map((item) => ({
+    id: item.id,
+    bet: item.bet,
+    candidates: item.candidates.slice(0, 25).map((c) => ({
+      ticker: c.ticker,
+      title: c.title,
+      yesLabel: c.yesLabel,
+      floorStrike: c.floorStrike,
+      yesAsk: c.yesAsk,
+      noAsk: c.noAsk,
+    })),
+  }));
+  const allowedById = new Map(
+    payload.map((p) => [p.id, new Set(p.candidates.map((c) => c.ticker))]),
+  );
+  const { parsed } = await callResponsesApi<{
+    picks?: {
+      id: string;
+      ticker: string | null;
+      outcome: 'yes' | 'no' | null;
+      reason: string;
+    }[];
+  }>(
+    `${PICK_INSTRUCTIONS}\nFor each item in items[], return one entry in picks[] with the matching id.`,
+    [{ type: 'input_text', text: JSON.stringify({ items: payload }) }],
+    'pick_kalshi_contracts_batch',
+    BATCH_PICK_SCHEMA,
+    { ...options, timeoutMs: options.timeoutMs ?? 25_000 },
+  );
+  for (const p of parsed?.picks ?? []) {
+    const allowed = allowedById.get(p?.id);
+    if (!allowed) continue;
+    const ticker = typeof p.ticker === 'string' && allowed.has(p.ticker) ? p.ticker : null;
+    const outcome = p.outcome === 'yes' || p.outcome === 'no' ? p.outcome : null;
+    out.set(p.id, {
+      ticker: ticker && outcome ? ticker : null,
+      outcome: ticker && outcome ? outcome : null,
+      reason: clip(p.reason, 200) ?? '',
+    });
+  }
+  return out;
 }
