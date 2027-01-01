@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
+import { setTimeout as wait } from 'node:timers/promises';
 import { after, before, describe, test } from 'node:test';
 import { reserveScreenshotAttempt } from '../../server/routes/screenshot.ts';
 import { Client, skip, startStack, type Stack } from './stack.ts';
@@ -32,11 +33,8 @@ describe('screenshot entry integration', { skip }, () => {
         openaiCalls++;
         if (openaiDelayMs > 0) await new Promise((r) => setTimeout(r, openaiDelayMs));
         res.setHeader('Content-Type', 'application/json');
-        const isPick = body.includes('pick_kalshi_contract');
-        const payload = isPick
-          ? body.includes('pick_kalshi_contracts_batch')
-            ? { picks: [] }
-            : { ticker: null, outcome: null, reason: '' }
+        const payload = body.includes('pick_kalshi_contracts')
+          ? { picks: [] }
           : (customExtractResponse ?? {
               trades: [
                 {
@@ -394,5 +392,38 @@ describe('screenshot entry integration', { skip }, () => {
     } finally {
       customExtractResponse = null;
     }
+  });
+
+  test('a slow upload gets a minute, any other slow body still only 15 seconds', async () => {
+    const cookie = [...player.cookies].map(([k, v]) => `${k}=${v}`).join('; ');
+    const { hostname, port, host } = new URL(stack.origin);
+    const slowPost = async (path: string) => {
+      const body = JSON.stringify({ images: [tinyJpegBase64()] });
+      const started = Date.now();
+      let answer = '';
+      const sock = createConnection({ host: hostname, port: Number(port) });
+      const closed = new Promise<void>((done) => sock.on('close', () => done()));
+      sock.on('error', () => {});
+      sock.on('data', (chunk) => (answer += chunk));
+      sock.write(
+        `POST ${path} HTTP/1.1\r\nHost: ${host}\r\nOrigin: ${stack.origin}\r\n` +
+          `Cookie: ${cookie}\r\nContent-Type: application/json\r\n` +
+          `Content-Length: ${body.length}\r\nConnection: close\r\n\r\n`,
+      );
+      for (let i = 0; i < body.length - 1 && !sock.destroyed; i++) {
+        sock.write(body[i]);
+        if (i < 6) await wait(3_000);
+      }
+      sock.write(body.at(-1)!);
+      await closed;
+      return { status: answer.split(' ')[1], seconds: (Date.now() - started) / 1000 };
+    };
+    const [upload, other] = await Promise.all([
+      slowPost('/api/screenshot-trades/read'),
+      slowPost('/api/events'),
+    ]);
+    assert.equal(upload.status, '200');
+    assert.ok(upload.seconds > 17);
+    assert.equal(other.status, undefined);
   });
 });

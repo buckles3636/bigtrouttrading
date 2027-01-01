@@ -13,6 +13,9 @@ import { currentUser, requireUser } from '../session.ts';
 export const SCREENSHOT_USER_DAILY_LIMIT = 20;
 export const SCREENSHOT_GLOBAL_DAILY_LIMIT = 100;
 const MAX_CONCURRENT_READS = 2;
+/** From a complete upload to the answer: AI reading, its one retry and the Kalshi search. */
+const READ_MS = 45_000;
+const OTHER_BODY_MS = 15_000;
 // 12 MB decoded images = 16 MB base64; allow 18 MB total for JSON/data-URL framing.
 const READ_BODY_LIMIT = 18 * 1024 * 1024;
 const QUOTA_LOCK_ID = 20260930;
@@ -88,6 +91,15 @@ export function screenshotRoutes(app: FastifyInstance, allowedOrigins: ReadonlyS
     if (!inHandler.has(req)) release(req);
   });
 
+  // Only an admitted upload gets the server's full request time.
+  app.addHook('onRequest', async (req) => {
+    if (req.raw.complete || req.method === 'GET') return;
+    const timer = setTimeout(() => {
+      if (!req.raw.complete && !admitted.has(req)) req.raw.destroy();
+    }, OTHER_BODY_MS);
+    req.raw.once('close', () => clearTimeout(timer));
+  });
+
   app.get('/api/screenshot-trades/status', async (req) => {
     const user = await requireUser(req);
     if (!user.player)
@@ -147,8 +159,6 @@ export function screenshotRoutes(app: FastifyInstance, allowedOrigins: ReadonlyS
           release(req);
           return;
         }
-        // Allow enough socket time for OpenAI vision + Kalshi matching.
-        req.raw.setTimeout(95_000);
       },
     },
     async (req, reply) => {
@@ -158,7 +168,9 @@ export function screenshotRoutes(app: FastifyInstance, allowedOrigins: ReadonlyS
         if (!reply.raw.writableEnded) ac.abort();
       };
       reply.raw.once('close', onClose);
-      const deadlineMs = Date.now() + 80_000;
+      // Nothing is sent while reading, so the idle limit that guards the upload must wait.
+      req.raw.setTimeout(READ_MS + 10_000);
+      const deadlineMs = Date.now() + READ_MS;
       try {
         const user = await requireUser(req);
         const body = req.body as { images?: unknown } | undefined;
@@ -167,7 +179,7 @@ export function screenshotRoutes(app: FastifyInstance, allowedOrigins: ReadonlyS
 
         const extracted = await extractTradesFromImages(images, {
           signal: ac.signal,
-          timeoutMs: Math.max(5_000, deadlineMs - Date.now()),
+          timeoutMs: deadlineMs - Date.now(),
         });
         const [ownEvents, marks] = await Promise.all([events(db, user.id), quotes(db)]);
         const portfolio = calculate(ownEvents, config.terms, marks);
