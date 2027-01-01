@@ -349,7 +349,7 @@ test('Prompt injection in AI extraction or picker cannot inject unlisted tickers
   // Deterministic matcher decided JAC7 (closest with equal-distance tie-break) and skipped the second AI call!
   assert.equal(aiPickerCalls, 0);
   assert.equal(matched.ticker, 'KXNFLSPREAD-27JAN02WASJAC-JAC7');
-  assert.equal(matched.matchQuality, 'closest');
+  assert.equal(matched.matchQuality, 'check'); // The slip says more than the bet.
 
   // When AI picker IS invoked (e.g., ambiguous political bet) and tries to return an unlisted ticker, code rejects it!
   const fakePolKalshi = (async (url: any) => {
@@ -387,6 +387,7 @@ test('Prompt injection in AI extraction or picker cannot inject unlisted tickers
       line: null,
       overUnder: null,
       side: null,
+      sideWords: null,
       eventDate: null,
       symbol: null,
     },
@@ -625,6 +626,7 @@ test('buildReviewCards inherits parent matchup context into SGP player-prop legs
             line: -7.5,
             overUnder: null,
             side: null,
+            sideWords: null,
             eventDate: null,
             symbol: null,
           },
@@ -640,6 +642,7 @@ test('buildReviewCards inherits parent matchup context into SGP player-prop legs
             line: 19.5,
             overUnder: 'over',
             side: null,
+            sideWords: null,
             eventDate: null,
             symbol: null,
           },
@@ -935,7 +938,7 @@ test('matcher never returns a wrong game, side, team, player, stat, period, or u
     mkWorld(okcGames, sgaEvents),
   );
   assert.equal(a4c.ticker, 'KXNBA3PT-27JAN02UTAOKC-SGA2');
-  assert.equal(a4c.matchQuality, 'closest');
+  assert.equal(a4c.matchQuality, 'check'); // 28 points away.
 
   const a4d = await matchLeg(
     leg({

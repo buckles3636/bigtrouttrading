@@ -2,7 +2,7 @@
 import Decimal from 'decimal.js';
 
 export type MatchQuality = 'exact' | 'closest' | 'check' | 'chosen' | 'none';
-export type TradeStatus = 'open' | 'pending' | 'won' | 'lost' | 'cashed_out';
+export type TradeStatus = 'open' | 'pending' | 'cancelled' | 'won' | 'lost' | 'cashed_out';
 type Side = 'yes' | 'no';
 
 export type Alternative = {

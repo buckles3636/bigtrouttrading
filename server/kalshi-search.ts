@@ -1155,6 +1155,14 @@ function schoolNames(text: string): string[] {
   return names.map((name) => SCHOOL_ALIASES.get(name) ?? name);
 }
 
+/** Every word that can stand for one of these teams on a slip. */
+export function nameWords(names: readonly string[], league: string | null): Set<string> {
+  const teams = names.flatMap((name) => resolveTeams(name, league));
+  const all = [...names, ...teams.flatMap((t) => [...t.strong, ...t.city, ...t.codes])];
+  if (!teams.length) all.push(...COLLEGE_NICKNAMES, 'state', 'st');
+  return new Set(all.flatMap((name) => normText(name).split(' ')));
+}
+
 const isProTeamName = (norm: string) =>
   TEAMS.some((t) => t.strong.some((name) => name.includes(' ') && name === norm));
 

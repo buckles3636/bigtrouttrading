@@ -62,7 +62,7 @@ function edited(before: Card, patch: Partial<Card>): Card {
     card.quantity = bet.quantity;
     card.price = bet.price;
     need('stake', stake);
-    need('payout', bet.quantity);
+    need('payout', stake.trim() ? bet.quantity : payout);
   } else {
     need('quantity', card.quantity);
     need('price', card.price);
@@ -512,6 +512,9 @@ export function ScreenshotEntry({
             const sellBlocked = sellProblem(card);
             const warnings = [...card.matchWarnings, ...card.warnings];
             if (sellBlocked) warnings.unshift(sellBlocked);
+            // "Matched" never stands next to a warning.
+            const quality =
+              warnings.length && card.matchQuality === 'exact' ? 'check' : card.matchQuality;
             const wholeLineLeg = card.legs.length === 1 && card.legs[0].tie ? card.legs[0] : null;
             const preview = attempt(() => {
               const p = parsePrice(card.price, card.kind);
@@ -573,11 +576,9 @@ export function ScreenshotEntry({
                     className={`review-badge ${
                       card.posted
                         ? 'positive'
-                        : card.alreadyDecided || card.matchQuality === 'none'
+                        : card.alreadyDecided || quality === 'none'
                           ? 'negative'
-                          : card.matchQuality === 'closest' ||
-                              card.matchQuality === 'check' ||
-                              card.matchQuality === 'chosen'
+                          : quality === 'closest' || quality === 'check' || quality === 'chosen'
                             ? 'warn'
                             : 'positive'
                     }`}
@@ -586,13 +587,13 @@ export function ScreenshotEntry({
                       ? 'Posted ✓'
                       : card.alreadyDecided
                         ? 'Decided'
-                        : card.matchQuality === 'closest'
+                        : quality === 'closest'
                           ? 'Closest match'
-                          : card.matchQuality === 'check'
+                          : quality === 'check'
                             ? 'Please check'
-                            : card.matchQuality === 'chosen'
+                            : quality === 'chosen'
                               ? 'Chosen'
-                              : card.matchQuality === 'none'
+                              : quality === 'none'
                                 ? 'No match'
                                 : 'Matched'}
                   </span>

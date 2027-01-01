@@ -28,11 +28,12 @@ export type ExtractedLeg = {
   line: number | null;
   overUnder: 'over' | 'under' | null;
   side: 'yes' | 'no' | null;
+  sideWords: string | null;
   eventDate: string | null;
   symbol: string | null;
 };
 
-const STATUSES: TradeStatus[] = ['open', 'pending', 'won', 'lost', 'cashed_out'];
+const STATUSES: TradeStatus[] = ['open', 'pending', 'cancelled', 'won', 'lost', 'cashed_out'];
 
 export type ExtractedTrade = ExtractedLeg & {
   app: string | null;
@@ -46,6 +47,7 @@ export type ExtractedTrade = ExtractedLeg & {
   payout: number | null;
   toWin: number | null;
   quantity: number | null;
+  filledQuantity: number | null;
   price: number | null;
   priceLabel: string | null;
   limitPrice: number | null;
@@ -54,6 +56,7 @@ export type ExtractedTrade = ExtractedLeg & {
   fee: number | null;
   time: string | null;
   status: TradeStatus | null;
+  statusWords: string | null;
   bonusBet: boolean;
   legs: ExtractedLeg[];
 };
@@ -91,6 +94,7 @@ const LEG_PROPERTIES = {
   line: { type: ['number', 'null'] },
   overUnder: { type: ['string', 'null'], enum: ['over', 'under', null] },
   side: { type: ['string', 'null'], enum: ['yes', 'no', null] },
+  sideWords: { type: ['string', 'null'] },
   eventDate: { type: ['string', 'null'] },
   symbol: { type: ['string', 'null'] },
 };
@@ -119,6 +123,7 @@ const TRADE_EXTRA_PROPERTIES = {
   payout: { type: ['number', 'null'] },
   toWin: { type: ['number', 'null'] },
   quantity: { type: ['number', 'null'] },
+  filledQuantity: { type: ['number', 'null'] },
   price: { type: ['number', 'null'] },
   priceLabel: { type: ['string', 'null'] },
   limitPrice: { type: ['number', 'null'] },
@@ -127,6 +132,7 @@ const TRADE_EXTRA_PROPERTIES = {
   fee: { type: ['number', 'null'] },
   time: { type: ['string', 'null'] },
   status: { type: ['string', 'null'], enum: [...STATUSES, null] },
+  statusWords: { type: ['string', 'null'] },
   bonusBet: { type: 'boolean' },
   legs: { type: 'array', items: LEG_SCHEMA },
 };
@@ -165,9 +171,9 @@ Rules:
   - spread: keep the sign of the line (Jaguars -6.5 -> -6.5; Commanders +3 -> 3).
   - total, team_total, player_stat: overUnder and a positive line. "25+ Points" means over 24.5; "Over 25" stays 25.
   - period: null or "full_game", or "1H", "2H", "1Q", "2Q", "3Q", "4Q", "1P", "2P", "3P", "1st_5".
-- Kalshi and Robinhood event contracts: side = "yes" or "no" as bought or held (e.g. "Buy No", "Position: No", "80 Yes"), symbol = ticker if shown, and the market question AND the chosen option in exactWording (e.g. "Fed decision in Jan 2027? — Hike 25bps"). Prices in dollars between 0 and 1 (54¢ -> 0.54). Leave side null for sportsbook bets.
+- Kalshi and Robinhood event contracts: side = "yes" or "no" as bought or held, sideWords = the printed words that show it (e.g. "Buy No", "Position: No", "80 Yes"; null if there are none), symbol = ticker if shown, and the market question AND the chosen option in exactWording (e.g. "Fed decision in Jan 2027? — Hike 25bps"). Prices in dollars between 0 and 1 (54¢ -> 0.54). Leave side null for sportsbook bets.
 - Prices per share, contract or coin:
-  - price = what was paid or received per unit (filled, average or cost price). priceLabel = the words printed next to that number, null if it has none.
+  - price = what was paid or received per unit: the filled or average price, or the "Average cost" of a position, even if a current price is shown too. priceLabel = the words printed next to that number, null if it has none.
   - limitPrice = limit or stop price. currentPrice = current, last or market price. A portfolio list that shows one unlabelled price per holding shows the current price: currentPrice, with price null.
   - stake = total dollars of the order or the cost of the position, never its current market value. Leave payout null for stocks, ETFs, options, and crypto.
 - Sportsbook bets: stake = amount wagered; odds = American odds integer (-110, +150); payout = TOTAL payout including stake; toWin = net profit if shown separately, never in payout; cashOut = amount received if the bet was cashed out.
@@ -175,7 +181,8 @@ Rules:
 - Stocks and ETFs: symbol = ticker, quantity = number of shares.
 - Options: symbol = underlying ticker, optionExpiry YYYY-MM-DD, optionStrike, optionType "call" or "put", quantity = number of contracts, price = per-share premium.
 - Crypto: symbol = base coin ticker ("BTC", "ETH", "SOL").
-- status: "won", "lost" or "cashed_out" only for a settled bet or contract; "pending" for an order that is not filled; otherwise "open" (also for filled or completed orders); null if unclear.
+- Orders: quantity = units ordered or held; filledQuantity = units shown as filled or executed ("Filled 8 of 20" -> 8, "0 of 100 filled" -> 0), null if no such number is printed.
+- status: "won", "lost" or "cashed_out" only for a settled bet or contract; "pending" for an order that is not or not completely filled; "cancelled" for a cancelled, rejected or expired order or a void bet; otherwise "open" (also for filled or completed orders); null if unclear. statusWords = the printed words that say so ("Filled", "Canceled", "Resting", "You bought", "Won"), null if there are none.
 - bonusBet: true if marked Bonus Bet, Free Bet, Profit Boost Token free wager, or $0 risk bonus wager; otherwise false.
 - time = when the trade was placed, filled or cashed out: date and time exactly as printed, with AM/PM and time zone. Do not convert or reformat. Never the start of the game. null if not shown.
 - eventDate: YYYY-MM-DD if the date of the game or event is shown, never the date of the trade; null otherwise.
@@ -347,6 +354,7 @@ function sanitizeLeg(raw: any): ExtractedLeg {
     line: num(raw?.line),
     overUnder: raw?.overUnder === 'over' || raw?.overUnder === 'under' ? raw.overUnder : null,
     side: raw?.side === 'yes' || raw?.side === 'no' ? raw.side : null,
+    sideWords: clip(raw?.sideWords, 60),
     eventDate:
       typeof raw?.eventDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.eventDate.trim())
         ? raw.eventDate.trim()
@@ -384,6 +392,7 @@ function sanitizeTrade(raw: any): ExtractedTrade {
     payout: num(raw?.payout),
     toWin: num(raw?.toWin),
     quantity: num(raw?.quantity),
+    filledQuantity: num(raw?.filledQuantity),
     price: num(raw?.price),
     priceLabel: clip(raw?.priceLabel, 60),
     limitPrice: num(raw?.limitPrice),
@@ -392,6 +401,7 @@ function sanitizeTrade(raw: any): ExtractedTrade {
     fee: num(raw?.fee),
     time: clip(raw?.time, 80),
     status: STATUSES.includes(raw?.status) ? raw.status : null,
+    statusWords: clip(raw?.statusWords, 80),
     bonusBet: raw?.bonusBet === true,
     legs,
   };

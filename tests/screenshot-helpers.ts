@@ -2,6 +2,7 @@ import { clearKalshiSearchCache } from '../server/kalshi-search.ts';
 import type { ExtractedLeg, ExtractedTrade } from '../server/screenshot-ai.ts';
 import { matchKalshiLegs } from '../server/screenshot-matcher.ts';
 
+/** What the AI returns for one bet; a side comes with its printed words. */
 export const leg = (over: Partial<ExtractedLeg>): ExtractedLeg => ({
   exactWording: null,
   game: null,
@@ -14,14 +15,15 @@ export const leg = (over: Partial<ExtractedLeg>): ExtractedLeg => ({
   line: null,
   overUnder: null,
   side: null,
+  sideWords: over.side ? `Buy ${over.side}` : null,
   eventDate: null,
   symbol: null,
   ...over,
 });
 
-/** What the AI returns for one trade when it read nothing but the given fields. */
+/** What the AI returns for a filled trade when it read nothing but the given fields. */
 export const trade = (over: Partial<ExtractedTrade>): ExtractedTrade => ({
-  ...leg({}),
+  ...leg(over),
   app: 'DraftKings',
   action: 'buy',
   type: 'sports_bet',
@@ -33,6 +35,7 @@ export const trade = (over: Partial<ExtractedTrade>): ExtractedTrade => ({
   payout: null,
   toWin: null,
   quantity: null,
+  filledQuantity: null,
   price: null,
   priceLabel: null,
   limitPrice: null,
@@ -41,6 +44,7 @@ export const trade = (over: Partial<ExtractedTrade>): ExtractedTrade => ({
   fee: null,
   time: '2027-01-01T12:00:00Z',
   status: 'open',
+  statusWords: 'Filled',
   bonusBet: false,
   legs: [],
   ...over,

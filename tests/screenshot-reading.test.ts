@@ -49,6 +49,9 @@ const world = (ai: unknown = null) =>
       [`KXNFLTOTAL-${NFL}`]: [
         mkMkt(`KXNFLTOTAL-${NFL}`, '46', 'Full Game: over 45.5 points scored?', 45.5),
       ],
+      [`KXNFL1HTOTAL-${NFL}`]: [
+        mkMkt(`KXNFL1HTOTAL-${NFL}`, '25', '1st Half: over 24.5 points scored?', 24.5),
+      ],
       [`KXNFLTEAMTOTAL-${NFL}`]: [
         mkMkt(`KXNFLTEAMTOTAL-${NFL}`, 'JAC25', 'Jacksonville over 24.5 points scored', 24.5, {
           team: 'Jacksonville',
@@ -103,9 +106,7 @@ test('fault 1: the price that fits the total wins, and a mismatch is never ticke
   assert.equal(wrong.matchQuality, 'check');
 
   const units = (over: Partial<ExtractedTrade>) => readUnits(trade(over));
-  // A limit price alone is not a fill, unless the total proves it.
   assert.equal(units({ quantity: 2, price: 10, priceLabel: 'Limit price' }).price, '');
-  assert.equal(units({ quantity: 2, limitPrice: 10, stake: 20 }).price, '10');
   // The total may include the fee, and its cents may be rounded.
   assert.equal(units({ quantity: 3, price: 10, stake: 30.5, fee: 0.5 }).warning, null);
   assert.equal(units({ quantity: 0.0137, price: 72992.7, stake: 1000 }).warning, null);
@@ -490,4 +491,266 @@ test('the AI is asked again once, and only when it gave no answer', async () => 
   assert.deepEqual(await read([timeout], { timeoutMs: 1_000 }), [1, tooLong]);
   assert.equal((await read([timeout], { signal: AbortSignal.abort() }))[0], 1);
   assert.equal((await read([new Response('{}', { status: 500 })]))[0], 1);
+});
+
+const NOW = Date.parse('2027-01-01T20:00:00Z');
+const readNow = async (over: Partial<ExtractedTrade>) =>
+  (await buildReviewCards([trade(over)], nobody, { ...world(), now: NOW }))[0];
+const jaxTotal = { exactWording: 'Over 45.5', market: 'total', overUnder: 'over' } as const;
+const kalshi: Partial<ExtractedTrade> = {
+  app: 'Kalshi',
+  type: 'prediction',
+  exactWording: 'Jacksonville wins by over 7.5 points?',
+  game,
+  eventDate: '2027-01-02',
+  side: 'yes',
+  quantity: 100,
+  price: 0.5,
+  priceLabel: 'Average price',
+};
+const stock: Partial<ExtractedTrade> = {
+  app: 'Robinhood',
+  type: 'stock',
+  symbol: 'AAPL',
+  quantity: 20,
+  price: 219.1,
+  priceLabel: 'Average price',
+};
+const isUnticked = (card: Awaited<ReturnType<typeof read>>, label = '') => {
+  assert.equal(card.selected, false, label);
+  assert.notEqual(card.matchQuality, 'exact', label);
+};
+
+test('a parlay that shows one leg, or too low a price for its legs, is never ticked', async () => {
+  const jax = leg({
+    exactWording: 'JAX Jaguars',
+    pickedTeamOrPlayer: 'JAX Jaguars',
+    market: 'winner',
+    game,
+  });
+  const parlay = { ...bet, exactWording: 'Same Game Parlay', odds: null };
+  for (const type of ['parlay', 'sports_bet'] as const) {
+    const cutOff = await readNow({ ...parlay, type, legs: [jax] });
+    isUnticked(cutOff, type);
+    assert.equal(cutOff.instrument, null);
+    assert.match(cutOff.warnings[0], /parlay, but [01] could be read/);
+  }
+  // Two legs at 50¢ cost about 25¢ together; 10¢ means that more legs were bet on.
+  const legs = [jax, leg({ ...jaxTotal, line: 45.5, game })];
+  const both = { ...parlay, type: 'parlay', stake: 25, payout: 100, legs } as const;
+  assert.equal((await readNow(both)).selected, true);
+  const cheap = await readNow({ ...both, stake: 10 });
+  isUnticked(cheap);
+  assert.match(cheap.warnings[0], /no leg is missing/);
+});
+
+test('a contract price that was read wins over a total that includes the fee', async () => {
+  const noCount = { ...kalshi, quantity: null, stake: 51.75, fee: 1.75 };
+  for (const payout of [100, null]) {
+    const card = await readNow({ ...noCount, payout });
+    assert.deepEqual([card.quantity, card.price, card.fee], ['100', '0.5', '1.75']);
+    assert.equal(card.selected, true);
+  }
+  // 103.5 contracts: a fee that was not read is in the total.
+  assert.ok((await readNow({ ...noCount, fee: null })).missingFields.includes('quantity'));
+  isUnticked(await readNow({ ...kalshi, payout: 120 }));
+  isUnticked(await readNow({ ...noCount, payout: 100, stake: 60 }));
+  // What a sale paid out is no number of contracts.
+  assert.equal(
+    readUnits(trade({ ...noCount, action: 'sell', payout: 50, stake: null }), { isContract: true })
+      .quantity,
+    '',
+  );
+});
+
+test('an order counts only once it is filled, and a limit price only with a fill', async () => {
+  const limit = { price: 0.5, priceLabel: 'Limit price', stake: 50 };
+  for (const over of [
+    { status: 'cancelled', statusWords: null },
+    { status: 'open', statusWords: 'Canceled' },
+    { status: 'open', statusWords: 'Order rejected' },
+    { status: null, statusWords: 'Expired' },
+  ] as const) {
+    isUnticked(await readNow({ ...kalshi, ...over }), over.statusWords ?? over.status);
+    isUnticked(await readNow({ ...kalshi, ...limit, ...over }));
+    isUnticked(await readNow({ ...stock, ...over }));
+  }
+  isUnticked(await readNow({ ...bet, ...jaxTotal, line: 45.5, game, statusWords: 'Void' }));
+
+  const stockLimit = { ...stock, price: null, priceLabel: null, limitPrice: 219.1, stake: 4382 };
+  for (const status of ['open', null] as const) {
+    const unproven = await readNow({ ...stockLimit, status, statusWords: null });
+    isUnticked(unproven);
+    assert.equal(unproven.price, '');
+    assert.match(unproven.warnings[0], /does not show that this order was filled/);
+  }
+  isUnticked(
+    await readNow({
+      ...stock,
+      price: null,
+      priceLabel: null,
+      stake: 4382,
+      statusWords: 'Submitted',
+    }),
+  );
+  const filled = await readNow(stockLimit);
+  assert.deepEqual([filled.price, filled.selected], ['219.1', true]);
+});
+
+test('a partly filled order uses the filled quantity and is not ticked', async () => {
+  for (const over of [
+    { filledQuantity: 8 },
+    { statusWords: '8 of 20 filled' },
+    { statusWords: 'Filled 8/20' },
+  ]) {
+    const partly = await readNow({ ...stock, ...over });
+    isUnticked(partly);
+    assert.equal(partly.quantity, '8');
+    assert.match(partly.warnings[0], /part of this order/);
+  }
+  const none = await readNow({ ...stock, filledQuantity: 0 });
+  isUnticked(none);
+  assert.match(none.warnings[0], /not filled yet/);
+  for (const over of [{ filledQuantity: 20 }, { statusWords: 'Filled 1/1, 9:31 AM' }]) {
+    const whole = await readNow({ ...stock, ...over });
+    assert.deepEqual([whole.quantity, whole.selected], ['20', true]);
+  }
+});
+
+test('without a printed game date only a bet from today is certain', async () => {
+  const undated = { ...bet, eventDate: null };
+  const jaguars = { ...undated, exactWording: 'JAX Jaguars Moneyline', market: 'winner' } as const;
+  const bets: Partial<ExtractedTrade>[] = [
+    {
+      ...undated,
+      exactWording: 'Avery Stone Over 24.5 Points',
+      market: 'player_stat',
+      stat: 'Points',
+      pickedTeamOrPlayer: 'Avery Stone',
+      overUnder: 'over',
+      line: 24.5,
+      league: 'NBA',
+    },
+    { ...jaguars, pickedTeamOrPlayer: 'JAX Jaguars', teamsOrPlayer: ['JAX Jaguars'] },
+    { ...jaguars, pickedTeamOrPlayer: 'JAX Jaguars', game },
+  ];
+  for (const over of bets) {
+    const label = over.exactWording!;
+    const today = await readNow({ ...over, time: 'Jan 1, 2027 1:12 PM ET' });
+    assert.deepEqual([today.matchQuality, today.selected], ['exact', true], label);
+    const earlier = await readNow({ ...over, time: 'Dec 30, 2026 1:12 PM ET' });
+    assert.equal(earlier.instrument?.providerId, today.instrument?.providerId);
+    isUnticked(earlier, label);
+    assert.match(earlier.matchWarnings[0], /date of the game/);
+  }
+});
+
+test('the side must agree with its printed words, and "Matched" never stands next to a warning', async () => {
+  const over44: Partial<ExtractedTrade> = { ...kalshi, exactWording: 'Over 45.5 points scored' };
+  const outcome = async (over: Partial<ExtractedTrade>) => {
+    const card = await readNow({ ...over44, ...over });
+    return [card.instrument?.outcome, card.matchQuality, card.selected];
+  };
+  const side = 'yes';
+  assert.deepEqual(await outcome({ side, sideWords: '120 Yes' }), ['yes', 'exact', true]);
+  assert.deepEqual(await outcome({ side: 'no', sideWords: 'No 120' }), ['no', 'exact', true]);
+  // The words win, but a contradiction is shown to the player.
+  assert.deepEqual(await outcome({ side, sideWords: 'Bought No' }), ['no', 'check', false]);
+  assert.deepEqual(await outcome({ side, sideWords: null }), ['yes', 'check', false]);
+  const row = 'Bought No — Over 45.5 points scored';
+  assert.deepEqual(await outcome({ side, sideWords: null, exactWording: row }), [
+    'no',
+    'check',
+    false,
+  ]);
+  assert.deepEqual(await outcome({ side, sideWords: 'Yes', exactWording: row }), [
+    'yes',
+    'check',
+    false,
+  ]);
+
+  const bonus = await readNow({ ...kalshi, bonusBet: true });
+  assert.ok(bonus.warnings.length);
+  isUnticked(bonus);
+});
+
+test('a distant line or another unit is not the same bet', async () => {
+  const total = (line: number, exactWording = `Over ${line}`) =>
+    readNow({ ...bet, ...jaxTotal, line, exactWording, game });
+  assert.deepEqual(
+    [(await total(44.5)).matchQuality, (await total(44.5)).selected],
+    ['closest', true],
+  );
+  isUnticked(await total(14.5));
+  isUnticked(await total(49.5));
+  for (const wording of [
+    'Largest lead over 45.5',
+    'Total penalties over 45.5',
+    'Race to 45.5 points',
+    'First to 45.5 points',
+  ])
+    isUnticked(await total(45.5, wording), wording);
+
+  const points = (line: number, exactWording = `Avery Stone Over ${line} Points`) =>
+    readNow({
+      ...bet,
+      exactWording,
+      market: 'player_stat',
+      stat: 'Points',
+      pickedTeamOrPlayer: 'Avery Stone',
+      overUnder: 'over',
+      line,
+      game: 'Dallas vs Houston',
+    });
+  assert.equal((await points(24.5)).selected, true);
+  isUnticked(await points(28.5));
+  isUnticked(await points(24.5, 'Avery Stone Longest Streak Over 24.5 Points'));
+});
+
+test('an unknown time zone leaves the time open', () => {
+  const missing = { executedAt: null, executedLocal: null };
+  for (const zone of ['AKST', 'BST', 'AT', 'HST', 'Alaska time', '(IST)'])
+    assert.deepEqual(parseExtractedTime(`Jan 1, 2027 9:12 AM ${zone}`), missing, zone);
+  for (const s of ['9:12 AM on Fri, Jan 1, 2027', '9:12 AM local time, 1/1/2027'])
+    assert.equal(parseExtractedTime(s).executedLocal, '2027-01-01T09:12', s);
+});
+
+test('a leg with two teams of its own does not take over the game of the parlay', async () => {
+  const card = await readNow({
+    ...bet,
+    type: 'parlay',
+    exactWording: '2 Pick Parlay',
+    game,
+    legs: [
+      leg({ ...jaxTotal, line: 45.5, teamsOrPlayer: ['KC Chiefs', 'LA Chargers'], league: 'NFL' }),
+      leg({ ...jaxTotal, line: 45.5 }),
+    ],
+  });
+  assert.deepEqual(
+    card.legs.map((l) => l.ticker),
+    [null, `KXNFLTOTAL-${NFL}-46`],
+  );
+  isUnticked(card);
+});
+
+test('a period printed only beside the matchup is not the full game', async () => {
+  const half = leg({
+    ...jaxTotal,
+    exactWording: 'Over 24.5',
+    line: 24.5,
+    game: 'WAS @ JAX - 1st Half',
+  });
+  const card = await readNow({ ...bet, ...half });
+  assert.equal(card.instrument?.providerId, `KXNFL1HTOTAL-${NFL}-25`);
+  isUnticked(card);
+  // It may also be how far a live game has come.
+  isUnticked(
+    await readNow({
+      ...bet,
+      exactWording: 'JAX Jaguars',
+      market: 'winner',
+      pickedTeamOrPlayer: 'JAX Jaguars',
+      game: 'WAS @ JAX - 2nd Quarter',
+    }),
+  );
 });

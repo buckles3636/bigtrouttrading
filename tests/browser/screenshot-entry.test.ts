@@ -727,11 +727,15 @@ describe('screenshot entry UI', () => {
     await expect(tick).toBeChecked();
     await card.getByLabel('Stake ($)').fill('');
     await expect(tick).not.toBeChecked();
+    // Only the emptied stake is missing, not the payout that is still there.
+    await expect(card.locator('.missing-field')).toHaveText([/^Stake/]);
     await card.getByLabel('Stake ($)').fill('12.50');
     await expect(tick).toBeChecked();
 
     // Another warning still needs the player's own tick, and an unticked card stays unticked.
     const doubtful = page.locator('.review-card').nth(1);
+    await expect(card.getByText('Matched', { exact: true })).toBeVisible();
+    await expect(doubtful.getByText('Please check', { exact: true })).toBeVisible();
     await doubtful.getByRole('button', { name: 'Use now' }).click();
     await expect(doubtful.locator('input[type="checkbox"]')).not.toBeChecked();
     await tick.uncheck();

@@ -1,6 +1,11 @@
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const MONTH_NAME = `(?:${MONTHS.join('|')})[a-z]*`;
 
+const DATE_WORD = new RegExp(
+  `^(?:${MONTH_NAME}|(?:sun|mon|tue|wed|thu|fri|sat)[a-z]*|on|st|nd|rd|th|today|your|local|time)$`,
+  'i',
+);
+
 const ZONES: Record<string, string> = {
   E: 'America/New_York',
   C: 'America/Chicago',
@@ -108,6 +113,8 @@ export function parseExtractedTime(raw: string | null): {
     // The second pass settles times within a few hours of a daylight-saving change.
     offset = zoneOffset(wall - zoneOffset(wall, zone) * 60_000, zone);
   } else {
+    // A word that is not part of a date may be a time zone this code does not know (AKST, BST).
+    if ((after.match(/[a-z]+/gi) ?? []).some((word) => !DATE_WORD.test(word))) return missing;
     return { executedAt: null, executedLocal: `${date}T${time}` };
   }
   const ms = wall - offset * 60_000;

@@ -1,6 +1,7 @@
 import {
   knownStat,
   normalizeLeague,
+  nameWords,
   normText,
   parsePeriod,
   resolveTeams,
@@ -18,6 +19,7 @@ const LEAGUE_NAME =
   /\b(?:NFL|NBA|WNBA|NHL|MLB|NCAA[A-Z]*|(?:pro|professional|(?:wo)?men's college|college)\s+(?:football|basketball|hockey|baseball))\b/i;
 const PERIOD_NAME =
   /\b(?:1st|2nd|3rd|4th|first|second|third|fourth)\s+(?:half|quarter|period)\b|\bfirst\s+5\b(?:\s+innings)?/i;
+const ALL_PERIODS = new RegExp(PERIOD_NAME.source, 'gi');
 const PERIOD_CODE = /\b(?:[12]H|[1-4]Q|[1-3]P)\b/;
 const SEASON_BET =
   /super\s?bowl|champion|world series|stanley cup|\bcup\b|\bmvp\b|division|conference|playoffs?|season|award|title/i;
@@ -30,9 +32,42 @@ const OR_MORE = /^(.*?)\s*\b(\d+)\s*(?:\+|or more\b)\s*(.*)$/i;
 const SIGNED_LINE = /(?:^|[\s(])([+-]\d+(?:\.\d+)?)(?![\d¢%])/;
 const WINS = /^(.*?)\s*\b(?:to win|wins?|winner|moneyline)\b\s*(.*)$/i;
 
-/** A total of anything but the score is a different contract. */
-const OTHER_UNIT =
-  /touchdowns?|\btds?\b|field goals?|yards?|corners?|cards?|shots?|sacks?|turnovers?|rebounds?|assists?|threes|pointers|hits|strikeouts?|punts?|sets?|maps?|rounds?/i;
+/** The words of an ordinary bet on a game. Anything else ("largest lead", "touchdowns") is another bet. */
+const GAME_BET_WORDS = new Set(
+  `over under more less fewer than at least or total totals points point pts goals goal runs run score
+  scores scored combined alternate alt line lines o u ou team full game match in the of by to will
+  be and for on at vs win wins winner moneyline money ml spread point handicap puck cover covers
+  betting including incl overtime ot beat beats defeat defeats against who week straight single yes no buy bought position contract contracts live
+  jan feb mar apr may jun jul aug sep oct nov dec january february march april june july august
+  september october november december sun mon tue wed thu fri sat sunday monday tuesday wednesday
+  thursday friday saturday today tonight nfl nba wnba nhl mlb ncaa ncaaf ncaab ncaamb ncaawb college
+  pro professional football basketball hockey baseball men women s`.split(/\s+/),
+);
+
+/** Printed words that do not belong to an ordinary bet on this game. */
+export function unknownWords(leg: ExtractedLeg): string[] {
+  const isTotal = leg.market === 'total';
+  const printed = `${leg.exactWording ?? ''} ${leg.stat ?? ''}`.replace(ALL_PERIODS, ' ');
+  if (leg.market === 'player_stat')
+    return [...printed.matchAll(/\b(?:longest|first|last|most|fewest|race)\b/gi)]
+      .map((m) => m[0])
+      .filter((word) => !normText(leg.stat ?? '').includes(word.toLowerCase()));
+  const names = nameWords(
+    [...leg.teamsOrPlayer, ...(isTotal ? [] : [leg.pickedTeamOrPlayer ?? ''])],
+    leg.league,
+  );
+  return normText(printed)
+    .split(' ')
+    .filter((w) => /[a-z]{2}/.test(w) && !GAME_BET_WORDS.has(w) && !names.has(w));
+}
+
+/** A period printed only beside the matchup: the one bet on, or how far a live game has come. */
+export const headerPeriod = (leg: ExtractedLeg): string | null =>
+  leg.period &&
+  leg.game?.includes(leg.period) &&
+  !`${leg.exactWording ?? ''} ${leg.stat ?? ''}`.includes(leg.period)
+    ? leg.period
+    : null;
 
 const isPick = (name: string | null): name is string => !!name && !NOT_A_PICK.test(name);
 
@@ -83,7 +118,7 @@ export function readWording(raw: ExtractedLeg, isContract: boolean): ExtractedLe
     matchupTeams(leg.game) ?? (named.length >= 2 ? named : (matchupTeams(text) ?? named));
   leg.teamsOrPlayer = teams;
 
-  const described = `${text} ${leg.stat ?? ''}`;
+  const described = `${text} ${leg.stat ?? ''} ${leg.game ?? ''}`;
   if (!parsePeriod(leg.period) && parsePeriod(leg.period) !== null)
     leg.period = (PERIOD_NAME.exec(described) ?? PERIOD_CODE.exec(described))?.[0] ?? leg.period;
   if (leg.market === 'period')
@@ -104,11 +139,7 @@ export function readWording(raw: ExtractedLeg, isContract: boolean): ExtractedLe
     const atLeast = /(?<![\d.])(\d+)\s*(?:\+|or more\b)|\bat least\s+(\d+)\b/i.exec(text);
     if (Number(atLeast?.[1] ?? atLeast?.[2]) === leg.line) leg.line -= 0.5;
   }
-  if (
-    (leg.market === 'total' || leg.market === 'team_total') &&
-    OTHER_UNIT.test(described) &&
-    !/\b(?:points|pts|goals(?!\s+kicked)|runs)\b/i.test(described.replace(/field goals?/gi, ''))
-  )
+  if ((leg.market === 'total' || leg.market === 'team_total') && unknownWords(leg).length)
     leg.market = 'other';
   return leg;
 }
@@ -157,8 +188,6 @@ function readContract(leg: ExtractedLeg, text: string, teams: readonly string[])
         set('player_stat', { ...fields, pickedTeamOrPlayer: who, stat });
     } else if (!isGame) {
       // A number about something else, such as "CPI over 3.0%".
-    } else if (OTHER_UNIT.test(unit)) {
-      set('other', fields);
     } else if (!isGeneric) {
       set('team_total', { ...fields, pickedTeamOrPlayer: who });
     } else if (/team\s+total/i.test(text)) {

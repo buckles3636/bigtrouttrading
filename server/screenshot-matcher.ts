@@ -16,6 +16,7 @@ import {
   isGameBet,
   normalizeLeague,
   normText,
+  parsePeriod,
   playerMatchesCandidate,
   textMatchesName,
   type KalshiCandidate,
@@ -31,9 +32,10 @@ import {
   type ExtractedTrade,
   type OpenAIOptions,
 } from './screenshot-ai.ts';
+import { isCancelled, isCashedOut, isDecided, readOrder, readSide } from './screenshot-evidence.ts';
 import { payoutFitsOdds, readUnits } from './screenshot-amounts.ts';
 import { parseExtractedTime, readDate } from './screenshot-time.ts';
-import { readWording } from './screenshot-wording.ts';
+import { headerPeriod, readWording, unknownWords } from './screenshot-wording.ts';
 
 export type LineChoice = {
   main: KalshiCandidate;
@@ -580,7 +582,29 @@ type LegJob = {
   isContract: boolean;
   /** The day of the trade, which the reader may have taken for the day of the game. */
   tradedOn?: string | null;
+  /** Without a printed date, only the next game of a bet placed today is certain to be the right one. */
+  tradedToday?: boolean;
 };
+
+const doubt = (candidates: readonly KalshiCandidate[], warningNote: string) =>
+  candidates.map((c) => ({ ...c, ambiguousGame: true, warningNote: c.warningNote ?? warningNote }));
+
+/** Whether the nearest open line is too far from the bet to follow it without the player's check. */
+function isFarOff(leg: ExtractedLeg, { eventTicker, floorStrike }: KalshiCandidate): boolean {
+  const line = Math.abs(leg.line!);
+  const isHighScoring = /^KX(?:NFL|W?NBA|NCAA)/.test(eventTicker);
+  const limit =
+    leg.market === 'player_stat'
+      ? Math.max(0.5, line * 0.04)
+      : !isHighScoring
+        ? 0.5
+        : parsePeriod(leg.period)
+          ? 1
+          : leg.market === 'total'
+            ? 3
+            : 2;
+  return Math.abs(floorStrike! - line) > limit;
+}
 
 /** Finds the Kalshi contract each bet follows. AI helps only where no single game decides it. */
 export async function matchKalshiLegs(
@@ -599,10 +623,10 @@ export async function matchKalshiLegs(
   await parallelLimit(
     [...jobs.entries()],
     4,
-    async ([index, { leg: raw, isContract, tradedOn }]) => {
+    async ([index, { leg: raw, isContract, tradedOn, tradedToday }]) => {
       const leg = readWording(raw, isContract);
-      const sideShown = leg.side !== null;
-      leg.side = isContract ? (leg.side ?? 'yes') : null;
+      const { side, certain: sideCertain } = readSide(leg);
+      leg.side = isContract ? (side ?? 'yes') : null;
       const bet = describeExtractedLeg(leg);
       const status: KalshiSearchStatus = { kalshiError: false, partial: false };
       const search = async (wanted: ExtractedLeg) =>
@@ -617,11 +641,14 @@ export async function matchKalshiLegs(
         !status.kalshiError
       ) {
         const warningNote = `No open game on ${leg.eventDate}, the day of the trade. Confirm the game and its date.`;
-        candidates = (await search({ ...leg, eventDate: null })).map((c) => ({
-          ...c,
-          ambiguousGame: true,
-          warningNote,
-        }));
+        candidates = doubt(await search({ ...leg, eventDate: null }), warningNote);
+      } else if (isGameBet(leg) && !leg.eventDate && !tradedToday) {
+        // A printed ticker names the game as well.
+        if (!candidates.some((c) => c.ticker === leg.symbol?.toUpperCase()))
+          candidates = doubt(
+            candidates,
+            'The date of the game is not on the screenshot. Confirm the game and its date.',
+          );
       }
       results[index] = emptyLegResult(bet, choices(leg, candidates));
       if (!candidates.length) {
@@ -632,14 +659,24 @@ export async function matchKalshiLegs(
       if (found) {
         const { choice, outcome } = found;
         // A contract slip names one exact contract with its side; anything less was misread or closed.
-        if (isContract && (!sideShown || choice.tie || choice.matchQuality === 'closest')) {
+        if (isContract && (!sideCertain || choice.tie || choice.matchQuality === 'closest')) {
           choice.matchQuality = 'check';
           choice.tie = null;
         }
+        if (choice.matchQuality === 'closest' && isFarOff(leg, choice.main))
+          choice.matchQuality = 'check';
+        const unknown = unknownWords(leg);
+        const period = headerPeriod(leg);
+        if (period) unknown.push(period);
+        if (unknown.length) choice.matchQuality = 'check';
         results[index] = contractResult(bet, choice, outcome, results[index].alternatives);
-        if (isContract && !sideShown)
+        if (isContract && !sideCertain)
+          results[index].warningNote ??= leg.sideWords
+            ? `The screenshot says "${leg.sideWords}". Check whether this is YES or NO.`
+            : 'The screenshot does not show whether this is YES or NO. Choose the contract and side.';
+        if (unknown.length)
           results[index].warningNote ??=
-            'Could not read whether this is YES or NO. Choose the contract and side.';
+            `The screenshot also says "${unknown.join(' ')}". Check that this is the same bet.`;
       } else if (!isGameBet(leg)) undecided.push({ index, leg, bet, candidates });
     },
   );
@@ -696,6 +733,15 @@ async function checkCoinbaseSpot(
   }
 }
 
+const dayInNewYork = (ms: number) =>
+  new Date(ms).toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+
+const ownTeams = (leg: ExtractedLeg) =>
+  leg.teamsOrPlayer.filter((n) => leg.market !== 'player_stat' || n !== leg.pickedTeamOrPlayer)
+    .length;
+
+const PARLAY = /parlay|same[\s-]?game|\bsgpx?\b|\bcombo\b|teaser|round robin|accumulator/i;
+
 export async function buildReviewCards(
   trades: readonly ExtractedTrade[],
   context: {
@@ -711,6 +757,7 @@ export async function buildReviewCards(
     openai?: OpenAIOptions;
     coinbaseRequest?: typeof fetch;
     deadlineMs?: number;
+    now?: number;
   } = {},
 ): Promise<Card[]> {
   const cards: Card[] = [];
@@ -752,20 +799,25 @@ export async function buildReviewCards(
       if (['stock', 'etf', 'option', 'crypto', 'perp'].includes(t.type)) return [];
       const isContract = isContractTrade(t);
       const tradedOn = readDate(t.time ?? '');
+      const { executedAt, executedLocal } = parseExtractedTime(t.time);
+      const today = dayInNewYork(deps.now ?? Date.now());
+      const tradedToday =
+        (executedAt ? dayInNewYork(Date.parse(executedAt)) : executedLocal?.slice(0, 10)) === today;
       if (t.type !== 'parlay' && t.legs.length < 2)
-        return [{ trade, isContract, tradedOn, leg: t }];
+        return [{ trade, isContract, tradedOn, tradedToday, leg: t }];
       const parent = readWording(t, false);
       return t.legs.map((leg) => ({
         trade,
         isContract,
         tradedOn,
+        tradedToday,
         leg: {
           ...leg,
           league: leg.league ?? parent.league,
           eventDate: leg.eventDate ?? t.eventDate,
-          game: leg.game ?? t.game,
+          game: leg.game ?? (ownTeams(leg) >= 2 ? null : t.game),
           teamsOrPlayer:
-            leg.teamsOrPlayer.length >= 2
+            ownTeams(leg) >= 2
               ? leg.teamsOrPlayer
               : [...new Set([...leg.teamsOrPlayer, ...t.teamsOrPlayer])],
         },
@@ -779,9 +831,9 @@ export async function buildReviewCards(
       const isContract = isBet && isContractTrade(t);
       // A sportsbook has no sell order: closing a bet there is a cash-out.
       const isCashOut =
-        t.status === 'cashed_out' || (isBet && !isContract && t.action === 'sell' && !t.status);
+        isCashedOut(t) || (isBet && !isContract && t.action === 'sell' && !t.status);
       const action: 'buy' | 'sell' = t.action === 'sell' || isCashOut ? 'sell' : 'buy';
-      let alreadyDecided = isBet && (t.status === 'won' || t.status === 'lost');
+      let alreadyDecided = isBet && isDecided(t);
       const warnings: string[] = [];
       const matchWarnings: string[] = [];
       const missingFields: string[] = [];
@@ -793,12 +845,13 @@ export async function buildReviewCards(
 
       if (alreadyDecided)
         warnings.push(
-          `This bet is already ${t.status?.replace('_', ' ')}. Decided bets cannot be added from a screenshot.`,
+          `This bet is already ${t.status === 'won' || t.status === 'lost' ? t.status : 'decided'}. Decided bets cannot be added from a screenshot.`,
         );
       if (t.bonusBet)
         warnings.push('Marked as a bonus or free bet. Check whether it counts under the rules.');
-      if (t.status === 'pending' && (!isBet || isContract))
-        warnings.push('This order is not filled yet. Add it once it is.');
+      const order = !isBet || isContract ? readOrder(t) : null;
+      if (order?.warning && !alreadyDecided) warnings.push(order.warning);
+      else if (!order && isCancelled(t)) warnings.push('This bet was cancelled or voided.');
 
       // In a plain list of holdings the reader may take the ticker for the picked option.
       const pick = t.pickedTeamOrPlayer ?? '';
@@ -849,9 +902,10 @@ export async function buildReviewCards(
               providerId: provider === 'alpaca' ? sym : '',
             };
         }
-        const { quantity, price, warning } = readUnits(t, {
-          multiplier: t.type === 'option' ? 100 : 1,
-        });
+        const { quantity, price, warning } = readUnits(
+          { ...t, quantity: order!.quantity },
+          { multiplier: t.type === 'option' ? 100 : 1, filled: order!.filled },
+        );
         if (warning) warnings.push(warning);
         if (!quantity) missingFields.push('quantity');
         if (!price) missingFields.push('price');
@@ -894,7 +948,7 @@ export async function buildReviewCards(
           sportsbook: false,
           bet: null,
           eventSummary: null,
-          matchQuality: !instrument ? 'none' : warning ? 'check' : 'exact',
+          matchQuality: instrument ? 'exact' : 'none',
           closestNote: null,
           instrument,
           quantity,
@@ -999,7 +1053,8 @@ export async function buildReviewCards(
         }
         // Perpetuals can have a contract size, so their total is not comparable here.
         const { quantity, price, warning } = readUnits(
-          t.type === 'perp' ? { ...t, stake: null } : t,
+          { ...t, quantity: order!.quantity, stake: t.type === 'perp' ? null : t.stake },
+          { filled: order!.filled },
         );
         if (warning) warnings.push(warning);
         if (!quantity) missingFields.push('quantity');
@@ -1035,7 +1090,7 @@ export async function buildReviewCards(
           sportsbook: false,
           bet: null,
           eventSummary: null,
-          matchQuality: !instrument ? 'none' : warning ? 'check' : 'exact',
+          matchQuality: instrument ? 'exact' : 'none',
           closestNote: null,
           instrument,
           quantity,
@@ -1072,7 +1127,8 @@ export async function buildReviewCards(
 
       // --- Kalshi predictions, sportsbook single bets, and parlays ---
       const matchedLegs = matches.filter((_, i) => jobs[i].trade === idx);
-      const isParlay = t.type === 'parlay' || matchedLegs.length >= 2;
+      const isParlay =
+        t.type === 'parlay' || matchedLegs.length >= 2 || PARLAY.test(t.exactWording ?? '');
 
       // Sportsbook bets become contracts from stake and payout; event contracts show both themselves.
       // A cash-out is sized by the held position further down.
@@ -1083,8 +1139,18 @@ export async function buildReviewCards(
         t.payout ??
         (t.stake !== null && t.toWin ? new Decimal(t.stake).plus(t.toWin).toNumber() : null);
       if (!isCashOut) {
-        const units = readUnits(t, { isContract: true });
-        if (isContract && units.quantity && units.price) {
+        // A price that was read counts before one computed from a total that may include the fee.
+        const units =
+          order &&
+          readUnits(
+            {
+              ...t,
+              quantity: order.quantity,
+              payout: t.payout ?? (order.quantity ? null : toPay),
+            },
+            { isContract: true, filled: order.filled },
+          );
+        if (units && (units.price || t.fee || t.odds === null)) {
           ({ quantity, price } = units);
           if (units.warning) amountWarnings.push(units.warning);
         } else if (t.stake !== null && (toPay !== null || t.odds !== null)) {
@@ -1097,12 +1163,14 @@ export async function buildReviewCards(
           } catch {
             amountWarnings.push('Check stake and payout: they do not match.');
           }
-        } else if (isContract) ({ quantity, price } = units);
+        }
       }
       const shownLegs = Number(/\b(\d+)[\s-]*(?:picks?|legs?)\b/i.exec(t.exactWording ?? '')?.[1]);
-      if (isParlay && shownLegs && shownLegs !== matchedLegs.length)
+      const missesLegs =
+        isParlay && (shownLegs ? shownLegs !== matchedLegs.length : matchedLegs.length < 2);
+      if (missesLegs)
         warnings.push(
-          `The screenshot says ${shownLegs} legs, but ${matchedLegs.length} could be read. Add a screenshot that shows all of them.`,
+          `${shownLegs ? `The screenshot says ${shownLegs} legs` : 'This is a parlay'}, but ${matchedLegs.length} could be read. Add a screenshot that shows all of them.`,
         );
 
       // Build instrument (ordinary Kalshi contract for single non-tie; leg instrument for parlay or whole-number tie).
@@ -1115,7 +1183,12 @@ export async function buildReviewCards(
         ? t.exactWording || `${matchedLegs.length}-leg parlay`
         : matchedLegs[0]?.bet || t.exactWording || null;
 
-      if (matchedLegs.length === 1 && matchedLegs[0].ticker && matchedLegs[0].outcome) {
+      if (
+        !isParlay &&
+        matchedLegs.length === 1 &&
+        matchedLegs[0].ticker &&
+        matchedLegs[0].outcome
+      ) {
         const m = matchedLegs[0];
         const mTicker = m.ticker!;
         const mOutcome = m.outcome!;
@@ -1212,22 +1285,27 @@ export async function buildReviewCards(
             .reduce((acc, p) => acc.mul(p!), new Decimal(1))
             .toDecimalPlaces(4)
             .toFixed();
+          const paid = Number(price) / Number(livePrice);
+          if (paid > 0 && (paid < 0.8 || paid > 2.5))
+            warnings.push(
+              'The price does not fit these legs at their current prices. Check that no leg is missing.',
+            );
         }
       } else {
         matchQuality = 'none';
         if (!alreadyDecided) missingFields.push('contract');
         const hadKalshiError = matchedLegs.some((m) => m.kalshiError);
-        matchWarnings.push(
-          hadKalshiError
-            ? 'Could not reach Kalshi right now. Try again in a moment or choose a contract below.'
-            : matchedLegs.length > 1
-              ? 'One or more parlay legs had no matching Kalshi contract. Choose a contract for each leg.'
-              : 'No matching Kalshi contract found. Choose one below or enter by hand.',
-        );
+        if (!isParlay || matchedLegs.length > 1)
+          matchWarnings.push(
+            hadKalshiError
+              ? 'Could not reach Kalshi right now. Try again in a moment or choose a contract below.'
+              : matchedLegs.length > 1
+                ? 'One or more parlay legs had no matching Kalshi contract. Choose a contract for each leg.'
+                : 'No matching Kalshi contract found. Choose one below or enter by hand.',
+          );
       }
 
       warnings.push(...amountWarnings);
-      if (amountWarnings.length && matchQuality === 'exact') matchQuality = 'check';
 
       // Sells and cash-outs must match an open holding the player holds (Findings 7, 9, 10).
       // The slip may still show what the bet would have paid, which is not the cash-out.
@@ -1331,7 +1409,7 @@ export async function buildReviewCards(
         matchWarnings,
         missingFields,
         legs: matchedLegs,
-        alternatives: matchedLegs.length === 1 ? matchedLegs[0].alternatives : [],
+        alternatives: matchedLegs.length === 1 && !isParlay ? matchedLegs[0].alternatives : [],
         prefill: {
           kind: 'prediction',
           symbol: matchedLegs[0]?.ticker || t.symbol || '',
@@ -1343,7 +1421,15 @@ export async function buildReviewCards(
       });
     }
 
-    return cards.map((c) => ({ ...c, selected: isReady(c) }));
+    return cards.map((card) => {
+      // "Matched" never stands next to a warning.
+      const doubtful = card.warnings.length + card.matchWarnings.length > 0;
+      const matchQuality =
+        doubtful && (card.matchQuality === 'exact' || card.matchQuality === 'closest')
+          ? 'check'
+          : card.matchQuality;
+      return { ...card, matchQuality, selected: isReady({ ...card, matchQuality }) };
+    });
   } finally {
     clearTimeout(deadlineTimer);
   }
