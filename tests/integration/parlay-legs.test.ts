@@ -300,7 +300,7 @@ describe('parlay and whole-number-line integration', { skip }, () => {
         price: '0.52',
         fee: '0',
         platform: 'DraftKings',
-        executedAt: new Date(Date.now() - 10_000).toISOString(),
+        executedAt: new Date().toISOString(),
         note: 'Pushed leg 1 reduced payout',
       },
       reason: 'Settle tied parlay leg at sportsbook reduced payout',
@@ -343,5 +343,166 @@ describe('parlay and whole-number-line integration', { skip }, () => {
       change: editGood,
     });
     assert.equal(editSaved.status, 200);
+
+    // Round-2 blocking 1 & 2:
+    // (a) Retried sale with the same requestId succeeds idempotently even after holding is 0;
+    //     mismatched payload with the same requestId returns 409.
+    // (b) Voiding or admin-deleting a buy that has a later sale is refused.
+    // (c) Admin editing the price/stakeBack of a partly sold whole-line buy is refused.
+    markets['RETRY-A'] = {
+      ticker: 'RETRY-A',
+      event_ticker: 'EV-R1',
+      title: 'Team A wins',
+      status: 'active',
+      result: '',
+      yes_bid_dollars: '0.5000',
+      no_bid_dollars: '0.4900',
+    };
+    markets['RETRY-B'] = {
+      ticker: 'RETRY-B',
+      event_ticker: 'EV-R2',
+      title: 'Team B wins',
+      status: 'active',
+      result: '',
+      yes_bid_dollars: '0.5000',
+      no_bid_dollars: '0.4900',
+    };
+    const retryParlay = buildLegInstrument({
+      legs: [
+        { ticker: 'RETRY-A', outcome: 'yes', bet: 'Team A ML' },
+        { ticker: 'RETRY-B', outcome: 'yes', bet: 'Team B ML' },
+      ],
+    });
+    const buyRetry = await player.call('events', {
+      requestId: randomUUID(),
+      data: {
+        type: 'trade',
+        instrument: retryParlay,
+        quantity: '100',
+        price: '0.25',
+        fee: '0',
+        platform: 'DraftKings',
+        executedAt: new Date(Date.now() - 50_000).toISOString(),
+        note: '',
+      },
+    });
+    assert.equal(buyRetry.status, 200);
+
+    const saleReqId = randomUUID();
+    const saleBody = {
+      requestId: saleReqId,
+      data: {
+        type: 'trade',
+        instrument: retryParlay,
+        quantity: '-100',
+        price: '0.40',
+        fee: '0',
+        platform: 'DraftKings',
+        executedAt: new Date(Date.now() - 40_000).toISOString(),
+        note: '',
+      },
+    };
+    const firstSale = await player.call('events', saleBody);
+    assert.equal(firstSale.status, 200);
+    // Exact retry of the same sale after holding dropped to 0 must return 200 with the same event ID!
+    const retrySale = await player.call('events', saleBody);
+    assert.equal(retrySale.status, 200);
+    assert.equal(retrySale.data.id, firstSale.data.id);
+    // Reusing the same requestId with different data must return 409!
+    const conflictSale = await player.call('events', {
+      ...saleBody,
+      data: { ...saleBody.data, price: '0.50' },
+    });
+    assert.equal(conflictSale.status, 409);
+
+    // Player cannot void the buy after selling it!
+    const voidBuy = await player.call('void-trade', {
+      id: buyRetry.data.id,
+      reason: 'Trying to orphan the sale',
+    });
+    assert.equal(voidBuy.status, 409);
+
+    // Admin cannot delete the buy after selling it either!
+    const delBuyPreview = await admin.call('admin/entries/preview', {
+      action: 'delete',
+      entryId: buyRetry.data.id,
+      reason: 'Remove buy with active sale',
+    });
+    assert.equal(delBuyPreview.status, 400);
+
+    // Admin cannot edit price/stakeBack of a partly sold whole-line buy (would orphan the sale at old ID)!
+    markets['PS-4'] = {
+      ticker: 'PS-4',
+      event_ticker: 'EV-PS',
+      title: 'Team wins by over 3.5',
+      status: 'active',
+      result: '',
+      strike_type: 'greater',
+      floor_strike: 3.5,
+      custom_strike: { team: 'PS' },
+      yes_bid_dollars: '0.4500',
+      no_bid_dollars: '0.5400',
+    };
+    markets['PS-3'] = {
+      ticker: 'PS-3',
+      event_ticker: 'EV-PS',
+      title: 'Team wins by over 2.5',
+      status: 'active',
+      result: '',
+      strike_type: 'greater',
+      floor_strike: 2.5,
+      custom_strike: { team: 'PS' },
+      yes_bid_dollars: '0.5500',
+      no_bid_dollars: '0.4400',
+    };
+    const psWhole = buildLegInstrument({
+      legs: [{ ticker: 'PS-4', outcome: 'yes', tie: { ticker: 'PS-3', outcome: 'yes' } }],
+      stakeBack: '0.5',
+    });
+    const psBuy = await player.call('events', {
+      requestId: randomUUID(),
+      data: {
+        type: 'trade',
+        instrument: psWhole,
+        quantity: '100',
+        price: '0.5',
+        fee: '0',
+        platform: 'DraftKings',
+        executedAt: new Date(Date.now() - 35_000).toISOString(),
+        note: '',
+      },
+    });
+    assert.equal(psBuy.status, 200);
+    const psSell = await player.call('events', {
+      requestId: randomUUID(),
+      data: {
+        type: 'trade',
+        instrument: psWhole,
+        quantity: '-50',
+        price: '0.55',
+        fee: '0',
+        platform: 'DraftKings',
+        executedAt: new Date(Date.now() - 30_000).toISOString(),
+        note: '',
+      },
+    });
+    assert.equal(psSell.status, 200);
+    const { id: _psid, providerId: _pspid, ...psRest } = psWhole;
+    const editPartlySold = await admin.call('admin/entries/preview', {
+      action: 'edit',
+      entryId: psBuy.data.id,
+      data: {
+        type: 'trade',
+        instrument: { ...psRest, stakeBack: '0.6' },
+        quantity: '100',
+        price: '0.6',
+        fee: '0',
+        platform: 'DraftKings',
+        executedAt: new Date(Date.now() - 35_000).toISOString(),
+        note: '',
+      },
+      reason: 'Change stakeBack on partly sold whole-line buy',
+    });
+    assert.equal(editPartlySold.status, 400);
   });
 });

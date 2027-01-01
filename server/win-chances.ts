@@ -132,8 +132,8 @@ export async function loadInstrumentContract(
     const f = m?.status === 'finalized' ? number(m.settlement_value_dollars) : undefined;
     return f !== undefined && f > 0 && f < 1;
   };
-  const finalResult = (m: any): 'yes' | 'no' | null =>
-    m?.status === 'finalized' && (m.result === 'yes' || m.result === 'no') ? m.result : null;
+  const knownResult = (m: any): 'yes' | 'no' | null =>
+    m?.result === 'yes' || m?.result === 'no' ? m.result : null;
 
   let paid: number | null = null;
   let needsAdmin = false;
@@ -143,19 +143,20 @@ export async function loadInstrumentContract(
     const m = fetched.get(l.ticker);
     const t = fetched.get(singleTie.ticker);
     if (isFair(m) || isFair(t)) needsAdmin = true;
-    else if (finalResult(m) === l.outcome) paid = 1;
-    else if (finalResult(m) !== null && finalResult(t) !== null)
-      paid = finalResult(t) === singleTie.outcome ? stakeBack : 0;
+    else if (knownResult(m) === l.outcome) paid = 1;
+    else if (knownResult(m) !== null && knownResult(t) !== null)
+      paid = knownResult(t) === singleTie.outcome ? stakeBack : 0;
   } else {
     const legStates = instrument.legs.map((l) => {
       const m = fetched.get(l.ticker);
       const t = l.tie ? fetched.get(l.tie.ticker) : undefined;
-      const mr = finalResult(m);
-      const tr = t ? finalResult(t) : null;
+      const mr = knownResult(m);
+      const tr = t ? knownResult(t) : null;
       const fair = isFair(m) || (t ? isFair(t) : false);
       const lost =
         mr !== null && mr !== l.outcome && (!l.tie || (tr !== null && tr !== l.tie.outcome));
-      const tied = !!l.tie && mr !== null && mr !== l.outcome && tr === l.tie.outcome;
+      const tied =
+        !!l.tie && mr !== null && mr !== l.outcome && (tr === l.tie.outcome || tr === null);
       const won = mr === l.outcome;
       return { fair, lost, tied, won };
     });

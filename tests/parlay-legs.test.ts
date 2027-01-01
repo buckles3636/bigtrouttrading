@@ -1023,3 +1023,120 @@ test('Public trade and positionBook expose bet, legs, and follows without leakin
   const book = tradeBook([start, buy], quotes);
   assert.equal(book.values[buy.id].status, 'open');
 });
+
+test('calculate rejects any ledger state where a leg-based position drops below zero', () => {
+  const parlay = buildLegInstrument({
+    legs: [
+      { ticker: 'LEG-A', outcome: 'yes' },
+      { ticker: 'LEG-B', outcome: 'yes' },
+    ],
+  });
+  const start = ev({ type: 'initial', amount: '100', note: '' });
+  const buy = ev({
+    type: 'trade',
+    instrument: parlay,
+    quantity: '100',
+    price: '0.25',
+    fee: '0',
+    platform: 'DraftKings',
+    executedAt: '2026-10-01T18:00:00Z',
+    note: '',
+  });
+  const sell = ev({
+    type: 'trade',
+    instrument: parlay,
+    quantity: '-100',
+    price: '0.80',
+    fee: '0',
+    platform: 'DraftKings',
+    executedAt: '2026-10-01T19:00:00Z',
+    note: '',
+  });
+  const terms = { stake: '100', rebuyBelow: '20' };
+  assert.doesNotThrow(() => calculate([start, buy, sell], terms));
+  // Voiding the buy leaves an orphaned sale (-100) which must throw.
+  assert.throws(
+    () => calculate([start, { ...buy, voidedAt: '2026-10-01T19:05:00Z' }, sell], terms),
+    /negative quantity of a leg-based position/,
+  );
+  // Changing stakeBack on a partly sold whole-line buy orphans the old-ID sale and must throw.
+  const wholeA = buildLegInstrument({
+    legs: [{ ticker: 'W-4', outcome: 'yes', tie: { ticker: 'W-3', outcome: 'yes' } }],
+    stakeBack: '0.5',
+  });
+  const wholeB = buildLegInstrument({
+    legs: [{ ticker: 'W-4', outcome: 'yes', tie: { ticker: 'W-3', outcome: 'yes' } }],
+    stakeBack: '0.6',
+  });
+  const wBuyEdited = ev({
+    type: 'trade',
+    instrument: wholeB,
+    quantity: '100',
+    price: '0.6',
+    fee: '0',
+    platform: 'DraftKings',
+    executedAt: '2026-10-01T18:00:00Z',
+    note: '',
+  });
+  const wPartialSell = ev({
+    type: 'trade',
+    instrument: wholeA,
+    quantity: '-50',
+    price: '0.55',
+    fee: '0',
+    platform: 'DraftKings',
+    executedAt: '2026-10-01T19:00:00Z',
+    note: '',
+  });
+  assert.throws(
+    () => calculate([start, wBuyEdited, wPartialSell], terms),
+    /negative quantity of a leg-based position/,
+  );
+});
+
+test('loadInstrumentContract marks a tied parlay needsAdmin before Kalshi finalizes status', async () => {
+  const tiedParlay = buildLegInstrument({
+    legs: [
+      { ticker: 'DET-M', outcome: 'yes', tie: { ticker: 'DET-T', outcome: 'yes' } },
+      { ticker: 'DET-2', outcome: 'yes' },
+    ],
+  });
+  const mkts: Record<string, any> = {
+    'DET-M': {
+      ticker: 'DET-M',
+      event_ticker: 'ED1',
+      status: 'determined',
+      result: 'no',
+      expected_expiration_time: '2026-12-30T02:00:00Z',
+    },
+    'DET-T': {
+      ticker: 'DET-T',
+      event_ticker: 'ED1',
+      status: 'determined',
+      result: 'yes',
+      expected_expiration_time: '2026-12-30T02:00:00Z',
+    },
+    'DET-2': {
+      ticker: 'DET-2',
+      event_ticker: 'ED2',
+      status: 'determined',
+      result: 'yes',
+      expected_expiration_time: '2026-12-30T02:00:00Z',
+    },
+  };
+  const kalshi = (async (url: any) => {
+    const id = String(url).split('/').pop()!;
+    return Response.json({ market: mkts[id] });
+  }) as typeof fetch;
+
+  const determinedTie = await loadInstrumentContract(tiedParlay, kalshi);
+  assert.equal(determinedTie.paid, null);
+  assert.equal(determinedTie.needsAdmin, true);
+
+  // Also while main already determined no and tie has not posted a result yet
+  mkts['DET-T'].status = 'closed';
+  mkts['DET-T'].result = '';
+  const pendingTie = await loadInstrumentContract(tiedParlay, kalshi);
+  assert.equal(pendingTie.paid, null);
+  assert.equal(pendingTie.needsAdmin, true);
+});

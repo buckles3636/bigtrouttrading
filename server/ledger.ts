@@ -429,6 +429,8 @@ export function calculate(
             : next.mul(p);
       }
       pos.quantity = old.plus(q);
+      if (e.instrument.legs?.length && pos.quantity.lt(0))
+        throw new Error('Cannot hold a negative quantity of a leg-based position');
       cash = derivative ? cash.minus(e.fee) : cash.minus(q.mul(p).mul(m)).minus(e.fee);
       fees = fees.plus(e.fee);
     } else {

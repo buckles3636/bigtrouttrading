@@ -109,6 +109,15 @@ export function tradeRoutes(app: FastifyInstance) {
     const { requestId, data } = newEntry.parse(req.body);
     if (data.type === 'initial')
       throw new HttpError(403, 'Starting capital is recorded during enrollment');
+    const prior = await db.query('SELECT id,data FROM events WHERE user_id=$1 AND request_id=$2', [
+      user.id,
+      requestId,
+    ]);
+    if (prior.rowCount) {
+      if (!(await sameJson(db, prior.rows[0].data, data)))
+        throw new HttpError(409, 'Request ID already used for a different entry');
+      return { id: prior.rows[0].id as string };
+    }
     if (data.type === 'trade') {
       // Closing an already-held leg-based position (e.g. cashing out after one leg finishes)
       // skips the live "no leg decided" check; publishEntry re-verifies the held amount under the lock.

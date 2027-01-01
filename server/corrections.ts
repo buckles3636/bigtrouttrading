@@ -343,17 +343,6 @@ async function apply(
   let after: Portfolio, settled: Portfolio;
   try {
     settled = calculate(own, config.terms, marks);
-    if (
-      change.action !== 'delete' &&
-      change.data.type === 'trade' &&
-      change.data.instrument.legs?.length
-    ) {
-      const targetId = change.data.instrument.id;
-      const neg = settled.holdings.find(
-        (h) => h.instrument.id === targetId && new Decimal(h.quantity).lt(0),
-      );
-      if (neg) throw new Error('Cannot sell more of a leg-based position than held');
-    }
     after = await automaticRebuy(client, userId, own, marks);
   } catch (error) {
     throw new HttpError(

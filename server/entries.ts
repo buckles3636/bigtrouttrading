@@ -83,7 +83,11 @@ export function checkInstrument(all: Event[], data: Entry) {
 }
 
 /** True when a retried request carries the same content, comparing as PostgreSQL stored it. */
-export async function sameJson(client: pg.PoolClient, stored: unknown, sent: unknown) {
+export async function sameJson(
+  client: Pick<pg.PoolClient, 'query'>,
+  stored: unknown,
+  sent: unknown,
+) {
   const result = await client.query('SELECT $1::jsonb=$2::jsonb AS same', [
     JSON.stringify(stored),
     JSON.stringify(sent),
