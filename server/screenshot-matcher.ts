@@ -1,13 +1,21 @@
 import Decimal from 'decimal.js';
 import { canonicalLegs, optionSymbol, type KalshiLeg } from '../shared/instruments.ts';
-import { americanOddsPayout, betToContracts } from '../shared/trade-entry.ts';
-import { futuresProducts } from './coinbase-futures.ts';
-import { config } from './config.ts';
+import { platformName } from '../shared/platforms.ts';
 import {
+  isReady,
+  sideLooksWrong,
+  type MatchedLeg,
+  type MatchQuality,
+  type ReviewCard,
+} from '../shared/review-card.ts';
+import { betToContracts } from '../shared/trade-entry.ts';
+import { futuresProducts } from './coinbase-futures.ts';
+import {
+  candidatePlayerText,
   findKalshiCandidates,
+  isGameBet,
   normalizeLeague,
   normText,
-  parsePeriod,
   playerMatchesCandidate,
   textMatchesName,
   type KalshiCandidate,
@@ -17,25 +25,24 @@ import {
 import { buildLegInstrument, type Event, type Instrument } from './ledger.ts';
 import { parallelLimit } from './pricing.ts';
 import {
-  pickCandidateContract,
-  pickCandidateContractsBatch,
+  pickCandidateContracts,
   type CandidateSummary,
   type ExtractedLeg,
   type ExtractedTrade,
   type OpenAIOptions,
 } from './screenshot-ai.ts';
+import { payoutFitsOdds, readUnits } from './screenshot-amounts.ts';
+import { parseExtractedTime, readDate } from './screenshot-time.ts';
+import { readWording } from './screenshot-wording.ts';
 
 export type LineChoice = {
   main: KalshiCandidate;
   tie: KalshiCandidate | null;
-  matchQuality: 'exact' | 'closest';
+  matchQuality: Exclude<MatchQuality, 'none'>;
   closestNote: string | null;
 };
 
-export type MatchQuality = 'exact' | 'closest' | 'check' | 'none';
-
 const isIntegerLine = (n: number) => Math.abs(n - Math.round(n)) < 1e-9;
-const PERIOD_TOKEN_RE = /(?:1H|2H|1Q|2Q|3Q|4Q|1P|2P|3P|F5)/;
 const MAX_PICK_CALLS = 2;
 const PICK_BATCH_SIZE = 10;
 
@@ -97,79 +104,7 @@ export function selectLineCandidate(
   return { main: best, tie: null, matchQuality: 'closest', closestNote: note };
 }
 
-export type MatchedLegResult = {
-  bet: string;
-  matchQuality: MatchQuality;
-  closestNote: string | null;
-  ticker: string | null;
-  outcome: 'yes' | 'no' | null;
-  title: string | null;
-  eventSummary: string | null;
-  ambiguousGame?: boolean;
-  warningNote?: string;
-  kalshiError?: boolean;
-  yesAsk: string | null;
-  noAsk: string | null;
-  yesBid: string | null;
-  noBid: string | null;
-  tie: { ticker: string; outcome: 'yes' | 'no'; title: string } | null;
-  alternatives: {
-    ticker: string;
-    title: string;
-    yesLabel: string;
-    yesAsk: string | null;
-    noAsk: string | null;
-  }[];
-};
-
-export type ReviewTradeCard = {
-  id: string;
-  selected: boolean;
-  action: 'buy' | 'sell';
-  kind: 'stock' | 'etf' | 'option' | 'crypto' | 'perp' | 'prediction' | 'custom';
-  platform: string;
-  bet: string | null;
-  eventSummary: string | null;
-  matchQuality: MatchQuality;
-  closestNote: string | null;
-  instrument: Instrument | null;
-  quantity: string;
-  price: string;
-  fee: string;
-  leverage: string;
-  stake: string;
-  payout: string;
-  odds: string;
-  executedAt: string | null;
-  executedLocal: string | null;
-  maxSellQuantity: string | null;
-  livePrice: string | null;
-  liveSource: string | null;
-  status: 'open' | 'won' | 'lost' | 'cashed_out' | null;
-  bonusBet: boolean;
-  alreadyDecided: boolean;
-  warnings: string[];
-  missingFields: string[];
-  legs: MatchedLegResult[];
-  alternatives: {
-    ticker: string;
-    title: string;
-    yesLabel: string;
-    yesAsk: string | null;
-    noAsk: string | null;
-  }[];
-  prefill: {
-    kind: string;
-    symbol: string;
-    side: 'buy' | 'sell';
-    price: string;
-    quantity: string;
-    platform: string;
-    optionExpiry?: string;
-    optionStrike?: string;
-    optionType?: string;
-  };
-};
+type Card = ReviewCard<Instrument>;
 
 function describeExtractedLeg(leg: ExtractedLeg): string {
   if (leg.exactWording) return leg.exactWording;
@@ -198,10 +133,7 @@ function formatEventSummary(c: Pick<KalshiCandidate, 'eventTitle' | 'eventDate'>
   return parts.length ? parts.join(' · ') : null;
 }
 
-function emptyLegResult(
-  bet: string,
-  alternatives: ReturnType<typeof toAlt>[] = [],
-): MatchedLegResult {
+function emptyLegResult(bet: string, alternatives: ReturnType<typeof toAlt>[] = []): MatchedLeg {
   return {
     bet,
     matchQuality: 'none',
@@ -218,6 +150,39 @@ function emptyLegResult(
     alternatives,
   };
 }
+
+function contractResult(
+  bet: string,
+  choice: LineChoice,
+  outcome: 'yes' | 'no',
+  alternatives: ReturnType<typeof toAlt>[],
+): MatchedLeg {
+  const { main, tie } = choice;
+  return {
+    bet,
+    matchQuality: main.ambiguousGame ? 'check' : choice.matchQuality,
+    closestNote: choice.closestNote,
+    ticker: main.ticker,
+    outcome,
+    title: main.title || main.yesLabel,
+    eventSummary: formatEventSummary(main),
+    ambiguousGame: main.ambiguousGame,
+    warningNote: main.warningNote,
+    yesAsk: main.yesAsk,
+    noAsk: main.noAsk,
+    yesBid: main.yesBid,
+    noBid: main.noBid,
+    tie: tie ? { ticker: tie.ticker, outcome, title: tie.title || tie.yesLabel } : null,
+    alternatives,
+  };
+}
+
+const only = (main: KalshiCandidate): LineChoice => ({
+  main,
+  tie: null,
+  matchQuality: 'exact',
+  closestNote: null,
+});
 
 /** Extracts Kalshi's own team identifier from a market's custom_strike or ticker suffix (e.g. JAC7 -> JAC). */
 function marketTeamKey(c: KalshiCandidate): string {
@@ -308,7 +273,7 @@ function deriveLineSpec(leg: ExtractedLeg): {
   }
 
   const w = (leg.exactWording || '').toLowerCase();
-  const hasWinsBy = /\bwins?\s+by\b/.test(w);
+  const hasWinsBy = /\bwins?\s+(?:.{0,20}\s)?by\b/.test(w);
   const signedSpread = /(?:^|[\s(])([+-])\d+(?:\.\d+)?(?:\b|$)/.exec(w);
   const isSpread =
     leg.market === 'spread' || (!leg.market && !leg.overUnder && (hasWinsBy || !!signedSpread));
@@ -345,18 +310,6 @@ function deriveLineSpec(leg: ExtractedLeg): {
     return { outcome: leg.side, targetTeam: 'picked' };
   }
   return { outcome: leg.side, targetTeam: 'picked', uncertain: true };
-}
-
-function candidatePlayerText(c: KalshiCandidate): string {
-  const cs = c.customStrike as Record<string, unknown> | null;
-  const playerField =
-    cs && typeof cs === 'object'
-      ? Object.entries(cs)
-          .filter(([k, v]) => /player/i.test(k) && typeof v === 'string')
-          .map(([, v]) => String(v))
-          .join(' ')
-      : '';
-  return `${playerField} ${c.yesLabel} ${c.title}`.trim();
 }
 
 function candidatePlayerKey(c: KalshiCandidate): string {
@@ -396,10 +349,7 @@ function filterCandidatesForPlayer(
 function matchKalshiDeterministically(
   leg: ExtractedLeg,
   candidates: readonly KalshiCandidate[],
-):
-  | { choice: LineChoice; outcome: 'yes' | 'no'; forceCheck?: boolean }
-  | { winner: KalshiCandidate; outcome: 'yes' | 'no' }
-  | null {
+): { choice: LineChoice; outcome: 'yes' | 'no' } | null {
   if (!candidates.length) return null;
 
   // 1. Direct Kalshi ticker match.
@@ -407,7 +357,7 @@ function matchKalshiDeterministically(
     const sym = leg.symbol.trim().toUpperCase();
     const direct = candidates.find((c) => c.ticker === sym);
     if (direct && (leg.side === 'yes' || leg.side === 'no')) {
-      return { winner: direct, outcome: leg.side };
+      return { choice: only(direct), outcome: leg.side };
     }
   }
 
@@ -415,6 +365,8 @@ function matchKalshiDeterministically(
   const eventTickers = new Set(candidates.map((c) => c.eventTicker).filter(Boolean));
 
   const spec = deriveLineSpec(leg);
+  const checked = (choice: LineChoice): LineChoice =>
+    spec.uncertain ? { ...choice, matchQuality: 'check' } : choice;
 
   // 2. Spread bet (uses deriveLineSpec: contract-side slips follow named team + side; sportsbook +X flips to opponent NO).
   if (leg.market === 'spread' && leg.line !== null && leg.pickedTeamOrPlayer && spec.outcome) {
@@ -437,7 +389,7 @@ function matchKalshiDeterministically(
           spec.outcome,
           leg.exactWording || `${leg.pickedTeamOrPlayer} ${leg.line > 0 ? '+' : ''}${leg.line}`,
         );
-        if (picked) return { choice: picked, outcome: spec.outcome, forceCheck: !!spec.uncertain };
+        if (picked) return { choice: checked(picked), outcome: spec.outcome };
       }
     }
   }
@@ -466,7 +418,7 @@ function matchKalshiDeterministically(
         spec.outcome,
         leg.exactWording || `${leg.overUnder ?? 'over'} ${leg.line}`,
       );
-      if (picked) return { choice: picked, outcome: spec.outcome, forceCheck: !!spec.uncertain };
+      if (picked) return { choice: checked(picked), outcome: spec.outcome };
     }
   }
 
@@ -482,7 +434,7 @@ function matchKalshiDeterministically(
       candidateMatchesTeam(c, leg.pickedTeamOrPlayer!, leg.league),
     );
     if (teamMatches.length === 1) {
-      return { winner: teamMatches[0], outcome: leg.side === 'no' ? 'no' : 'yes' };
+      return { choice: only(teamMatches[0]), outcome: leg.side === 'no' ? 'no' : 'yes' };
     }
   }
 
@@ -511,11 +463,6 @@ function significantWords(text: string): string[] {
     .filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
 }
 
-/**
- * Verifies a second-stage AI contract pick in code. AI NEVER unilaterally declares 'exact':
- * code validates period, team/player, side, line, and non-game option/event overlap.
- * What code cannot prove becomes 'check' (unticked) or 'none'.
- */
 const MONTH_PATTERNS: [string, RegExp][] = [
   ['JAN', /\bjan(?:uary)?\b/i],
   ['FEB', /\bfeb(?:ruary)?\b/i],
@@ -549,9 +496,8 @@ function extractYears(text: string, eventTicker = ''): string[] {
 }
 
 /**
- * Verifies a second-stage AI contract pick in code. AI NEVER unilaterally declares 'exact':
- * code validates period, side, team/player, line, and date/option consistency.
- * Non-game AI picks (futures, politics, economics, crypto_price) always return 'check' (or 'none' on mismatch).
+ * Checks an AI pick for a bet that is not on one game (futures, politics, economics, crypto prices).
+ * Code rejects a wrong side, year, month or option; what is left always needs the player's check.
  */
 function verifyAiPick(
   leg: ExtractedLeg,
@@ -559,179 +505,42 @@ function verifyAiPick(
   picked: { ticker: string | null; outcome: 'yes' | 'no' | null },
   candidates: readonly KalshiCandidate[],
   alts: ReturnType<typeof toAlt>[],
-): MatchedLegResult {
-  if (!picked.ticker || !picked.outcome) return emptyLegResult(betText, alts);
+): MatchedLeg {
   const chosen = candidates.find((c) => c.ticker === picked.ticker);
-  if (!chosen) return emptyLegResult(betText, alts);
-
-  // 1. Period verification.
-  const per = parsePeriod(leg.period);
-  if (per === null) return emptyLegResult(betText, alts);
-  const seriesHasPeriod = PERIOD_TOKEN_RE.test(chosen.seriesTicker);
-  if (per === '' && seriesHasPeriod) return emptyLegResult(betText, alts);
-  if (per !== '' && !chosen.seriesTicker.includes(per)) return emptyLegResult(betText, alts);
-
-  // 2. Code-derived side verification using the same deriveLineSpec helper.
   const spec = deriveLineSpec(leg);
-  if (!spec.uncertain && spec.outcome && picked.outcome !== spec.outcome) {
+  if (!chosen || !picked.outcome) return emptyLegResult(betText, alts);
+  if (!spec.uncertain && spec.outcome && picked.outcome !== spec.outcome)
     return emptyLegResult(betText, alts);
-  }
 
-  // 3. Reject mismatched market kinds.
-  if (leg.market === 'other' && chosen.seriesTicker.endsWith('GAME')) {
-    return emptyLegResult(betText, alts);
-  }
-  if (!leg.market && leg.line !== null && chosen.floorStrike === null) {
-    return emptyLegResult(betText, alts);
-  }
-
-  // 4. Team / player verification on sports markets.
-  const isGameSports =
-    leg.market === 'winner' ||
-    leg.market === 'spread' ||
-    leg.market === 'total' ||
-    leg.market === 'team_total' ||
-    leg.market === 'player_stat' ||
-    leg.market === 'period';
-
-  if (leg.market === 'player_stat') {
-    if (!leg.pickedTeamOrPlayer) return emptyLegResult(betText, alts);
-    const matching = filterCandidatesForPlayer([chosen], leg.pickedTeamOrPlayer);
-    if (!matching.length) return emptyLegResult(betText, alts);
-  } else if (isGameSports && leg.pickedTeamOrPlayer) {
-    const matchesPicked = candidateMatchesTeam(chosen, leg.pickedTeamOrPlayer, leg.league);
-    if (!spec.uncertain && spec.targetTeam === 'opponent') {
-      if (matchesPicked || picked.outcome !== 'no') return emptyLegResult(betText, alts);
-    } else if (!spec.uncertain && !matchesPicked) {
-      return emptyLegResult(betText, alts);
-    }
-  }
-
-  // 5. Line contracts: code verifies exact vs closest + tie pairing (ambiguous or uncertain always becomes 'check').
-  if (leg.line !== null) {
-    if (chosen.strikeType === 'greater' && chosen.floorStrike !== null) {
-      const siblings = candidates.filter(
-        (c) =>
-          c.eventTicker === chosen.eventTicker &&
-          JSON.stringify(c.customStrike ?? null) === JSON.stringify(chosen.customStrike ?? null),
-      );
-      const verified = selectLineCandidate(
-        siblings.length ? siblings : [chosen],
-        Math.abs(leg.line),
-        picked.outcome,
-        betText,
-      );
-      if (verified) {
-        const q: MatchQuality =
-          verified.main.ambiguousGame || spec.uncertain ? 'check' : verified.matchQuality;
-        return {
-          bet: betText,
-          matchQuality: q,
-          closestNote: verified.closestNote,
-          ticker: verified.main.ticker,
-          outcome: picked.outcome,
-          title: verified.main.title || verified.main.yesLabel,
-          eventSummary: formatEventSummary(verified.main),
-          ambiguousGame: verified.main.ambiguousGame,
-          warningNote: verified.main.warningNote,
-          yesAsk: verified.main.yesAsk,
-          noAsk: verified.main.noAsk,
-          yesBid: verified.main.yesBid,
-          noBid: verified.main.noBid,
-          tie: verified.tie
-            ? {
-                ticker: verified.tie.ticker,
-                outcome: picked.outcome,
-                title: verified.tie.title || verified.tie.yesLabel,
-              }
-            : null,
-          alternatives: alts,
-        };
-      }
-    }
-    return {
-      bet: betText,
-      matchQuality: 'check',
-      closestNote: null,
-      ticker: chosen.ticker,
-      outcome: picked.outcome,
-      title: chosen.title || chosen.yesLabel,
-      eventSummary: formatEventSummary(chosen),
-      ambiguousGame: chosen.ambiguousGame,
-      warningNote: chosen.warningNote,
-      yesAsk: chosen.yesAsk,
-      noAsk: chosen.noAsk,
-      yesBid: chosen.yesBid,
-      noBid: chosen.noBid,
-      tie: null,
-      alternatives: alts,
-    };
-  }
-
-  // 6. Sports game markets or "other" props that fell through deterministic matching are never auto-marked 'exact'.
-  if (isGameSports || leg.market === 'other') {
-    return {
-      bet: betText,
-      matchQuality: 'check',
-      closestNote: null,
-      ticker: chosen.ticker,
-      outcome: picked.outcome,
-      title: chosen.title || chosen.yesLabel,
-      eventSummary: formatEventSummary(chosen),
-      ambiguousGame: chosen.ambiguousGame,
-      warningNote: chosen.warningNote,
-      yesAsk: chosen.yesAsk,
-      noAsk: chosen.noAsk,
-      yesBid: chosen.yesBid,
-      noBid: chosen.noBid,
-      tie: null,
-      alternatives: alts,
-    };
-  }
-
-  // 7. Non-game prediction / futures / politics / economics / crypto_price:
-  //    Reject hard date/option contradictions; otherwise always return 'check' so the player confirms.
-  const fullHay = `${chosen.eventTitle} ${chosen.title} ${chosen.yesLabel} ${chosen.ticker}`;
-  const fullNorm = normText(fullHay);
   const wording = leg.exactWording || '';
-
-  const reqYears = extractYears(wording);
-  const candYears = extractYears(fullHay, chosen.eventTicker);
-  if (reqYears.length && candYears.length && !reqYears.some((y) => candYears.includes(y))) {
+  const contractText = `${chosen.eventTitle} ${chosen.title} ${chosen.yesLabel} ${chosen.ticker}`;
+  const contradicts = (shown: string[], contract: string[]) =>
+    shown.length > 0 && contract.length > 0 && !shown.some((x) => contract.includes(x));
+  const words = significantWords(leg.pickedTeamOrPlayer ?? '');
+  if (
+    contradicts(extractYears(wording), extractYears(contractText, chosen.eventTicker)) ||
+    contradicts(
+      extractMonths(wording),
+      extractMonths(`${chosen.eventTitle} ${chosen.title} ${chosen.eventTicker}`),
+    ) ||
+    (words.length > 0 &&
+      !candidateMatchesTeam(chosen, leg.pickedTeamOrPlayer!, leg.league) &&
+      !words.some((w) => normText(contractText).includes(w)))
+  )
     return emptyLegResult(betText, alts);
-  }
 
-  const reqMonths = extractMonths(wording);
-  const candMonths = extractMonths(`${chosen.eventTitle} ${chosen.title} ${chosen.eventTicker}`);
-  if (reqMonths.length && candMonths.length && !reqMonths.some((m) => candMonths.includes(m))) {
-    return emptyLegResult(betText, alts);
-  }
-
-  if (leg.pickedTeamOrPlayer) {
-    const pickedWords = significantWords(leg.pickedTeamOrPlayer);
-    const matchesTeam = candidateMatchesTeam(chosen, leg.pickedTeamOrPlayer, leg.league);
-    if (!matchesTeam && pickedWords.length > 0 && !pickedWords.some((w) => fullNorm.includes(w))) {
-      return emptyLegResult(betText, alts);
-    }
-  }
-
-  return {
-    bet: betText,
-    matchQuality: 'check',
-    closestNote: null,
-    ticker: chosen.ticker,
-    outcome: picked.outcome,
-    title: chosen.title || chosen.yesLabel,
-    eventSummary: formatEventSummary(chosen),
-    ambiguousGame: chosen.ambiguousGame,
-    warningNote: chosen.warningNote,
-    yesAsk: chosen.yesAsk,
-    noAsk: chosen.noAsk,
-    yesBid: chosen.yesBid,
-    noBid: chosen.noBid,
-    tie: null,
-    alternatives: alts,
-  };
+  const line =
+    leg.line !== null &&
+    selectLineCandidate(
+      candidates.filter(
+        (c) => c.eventTicker === chosen.eventTicker && marketTeamKey(c) === marketTeamKey(chosen),
+      ),
+      Math.abs(leg.line),
+      picked.outcome,
+      betText,
+    );
+  const choice = line ? { ...line, tie: null } : only(chosen);
+  return contractResult(betText, { ...choice, matchQuality: 'check' }, picked.outcome, alts);
 }
 
 function toSummary(c: KalshiCandidate): CandidateSummary {
@@ -747,71 +556,116 @@ function toSummary(c: KalshiCandidate): CandidateSummary {
   };
 }
 
-function deterministicResult(
-  betText: string,
-  det: NonNullable<ReturnType<typeof matchKalshiDeterministically>>,
-  alts: ReturnType<typeof toAlt>[],
-): MatchedLegResult {
-  if ('winner' in det) {
-    return {
-      bet: betText,
-      matchQuality: det.winner.ambiguousGame ? 'check' : 'exact',
-      closestNote: null,
-      ticker: det.winner.ticker,
-      outcome: det.outcome,
-      title: det.winner.title || det.winner.yesLabel,
-      eventSummary: formatEventSummary(det.winner),
-      ambiguousGame: det.winner.ambiguousGame,
-      warningNote: det.winner.warningNote,
-      yesAsk: det.winner.yesAsk,
-      noAsk: det.winner.noAsk,
-      yesBid: det.winner.yesBid,
-      noBid: det.winner.noBid,
-      tie: null,
-      alternatives: alts,
-    };
-  }
-  const { main, tie, matchQuality, closestNote } = det.choice;
-  return {
-    bet: betText,
-    matchQuality: main.ambiguousGame || det.forceCheck ? 'check' : matchQuality,
-    closestNote,
-    ticker: main.ticker,
-    outcome: det.outcome,
-    title: main.title || main.yesLabel,
-    eventSummary: formatEventSummary(main),
-    ambiguousGame: main.ambiguousGame,
-    warningNote: main.warningNote,
-    yesAsk: main.yesAsk,
-    noAsk: main.noAsk,
-    yesBid: main.yesBid,
-    noBid: main.noBid,
-    tie: tie
-      ? { ticker: tie.ticker, outcome: det.outcome, title: tie.title || tie.yesLabel }
-      : null,
-    alternatives: alts,
-  };
+/** The contracts offered under "Choose another contract", the likeliest first. */
+function choices(leg: ExtractedLeg, candidates: readonly KalshiCandidate[]) {
+  const pick = leg.pickedTeamOrPlayer;
+  const surname = normText(pick ?? '')
+    .split(' ')
+    .at(-1)!;
+  const isOther = (c: KalshiCandidate) =>
+    leg.market === 'player_stat'
+      ? !normText(candidatePlayerText(c)).split(' ').includes(surname)
+      : leg.market === 'team_total' && !!pick && !candidateMatchesTeam(c, pick, leg.league);
+  const distance = (c: KalshiCandidate) =>
+    leg.line === null || c.floorStrike === null ? 0 : Math.abs(c.floorStrike - Math.abs(leg.line));
+  return [...candidates]
+    .sort((a, b) => Number(isOther(a)) - Number(isOther(b)) || distance(a) - distance(b))
+    .slice(0, 12)
+    .map(toAlt);
 }
 
-export async function matchKalshiLeg(
-  leg: ExtractedLeg,
-  deps: KalshiSearchDeps & { openai?: OpenAIOptions } = {},
-): Promise<MatchedLegResult> {
-  const betText = describeExtractedLeg(leg);
-  const status: KalshiSearchStatus = { kalshiError: false, partial: false };
-  const candidates = await findKalshiCandidates(leg, { ...deps, status });
-  const alts = candidates.slice(0, 12).map(toAlt);
-  if (!candidates.length) {
-    const empty = emptyLegResult(betText);
-    if (status.kalshiError) empty.kalshiError = true;
-    return empty;
+type LegJob = {
+  leg: ExtractedLeg;
+  /** An event contract with a YES or NO side, not a sportsbook bet. */
+  isContract: boolean;
+  /** The day of the trade, which the reader may have taken for the day of the game. */
+  tradedOn?: string | null;
+};
+
+/** Finds the Kalshi contract each bet follows. AI helps only where no single game decides it. */
+export async function matchKalshiLegs(
+  jobs: readonly LegJob[],
+  deps: KalshiSearchDeps & { openai?: OpenAIOptions; deadlineMs?: number } = {},
+): Promise<MatchedLeg[]> {
+  const remainingMs = () => (deps.deadlineMs ?? Infinity) - Date.now();
+  const results: MatchedLeg[] = [];
+  const undecided: {
+    index: number;
+    leg: ExtractedLeg;
+    bet: string;
+    candidates: KalshiCandidate[];
+  }[] = [];
+
+  await parallelLimit(
+    [...jobs.entries()],
+    4,
+    async ([index, { leg: raw, isContract, tradedOn }]) => {
+      const leg = readWording(raw, isContract);
+      const sideShown = leg.side !== null;
+      leg.side = isContract ? (leg.side ?? 'yes') : null;
+      const bet = describeExtractedLeg(leg);
+      const status: KalshiSearchStatus = { kalshiError: false, partial: false };
+      const search = async (wanted: ExtractedLeg) =>
+        deps.signal?.aborted || remainingMs() < 100
+          ? []
+          : findKalshiCandidates(wanted, { ...deps, status });
+      let candidates = await search(leg);
+      if (
+        !candidates.length &&
+        leg.eventDate &&
+        leg.eventDate === tradedOn &&
+        !status.kalshiError
+      ) {
+        const warningNote = `No open game on ${leg.eventDate}, the day of the trade. Confirm the game and its date.`;
+        candidates = (await search({ ...leg, eventDate: null })).map((c) => ({
+          ...c,
+          ambiguousGame: true,
+          warningNote,
+        }));
+      }
+      results[index] = emptyLegResult(bet, choices(leg, candidates));
+      if (!candidates.length) {
+        if (status.kalshiError || deps.signal?.aborted) results[index].kalshiError = true;
+        return;
+      }
+      const found = matchKalshiDeterministically(leg, candidates);
+      if (found) {
+        const { choice, outcome } = found;
+        // A contract slip names one exact contract with its side; anything less was misread or closed.
+        if (isContract && (!sideShown || choice.tie || choice.matchQuality === 'closest')) {
+          choice.matchQuality = 'check';
+          choice.tie = null;
+        }
+        results[index] = contractResult(bet, choice, outcome, results[index].alternatives);
+        if (isContract && !sideShown)
+          results[index].warningNote ??=
+            'Could not read whether this is YES or NO. Choose the contract and side.';
+      } else if (!isGameBet(leg)) undecided.push({ index, leg, bet, candidates });
+    },
+  );
+
+  for (let i = 0; i < Math.min(undecided.length, MAX_PICK_CALLS * PICK_BATCH_SIZE);) {
+    const batch = undecided.slice(i, (i += PICK_BATCH_SIZE));
+    if (deps.signal?.aborted || remainingMs() < 4000) break;
+    const picks = await pickCandidateContracts(
+      batch.map((u) => ({
+        id: String(u.index),
+        bet: u.leg,
+        candidates: u.candidates.map(toSummary),
+      })),
+      {
+        ...deps.openai,
+        signal: deps.signal,
+        ...(deps.deadlineMs ? { timeoutMs: remainingMs() } : {}),
+      },
+    ).catch(() => null);
+    for (const u of picks ? batch : []) {
+      const pick = picks!.get(String(u.index));
+      const alts = results[u.index].alternatives;
+      if (pick) results[u.index] = verifyAiPick(u.leg, u.bet, pick, u.candidates, alts);
+    }
   }
-
-  const det = matchKalshiDeterministically(leg, candidates);
-  if (det) return deterministicResult(betText, det, alts);
-
-  const picked = await pickCandidateContract(leg, candidates.map(toSummary), deps.openai);
-  return verifyAiPick(leg, betText, picked, candidates, alts);
+  return results;
 }
 
 async function checkCoinbaseSpot(
@@ -842,168 +696,6 @@ async function checkCoinbaseSpot(
   }
 }
 
-const US_ZONE_OFFSETS: Record<string, string> = {
-  EST: '-05:00',
-  EDT: '-04:00',
-  CST: '-06:00',
-  CDT: '-05:00',
-  MST: '-07:00',
-  MDT: '-06:00',
-  PST: '-08:00',
-  PDT: '-07:00',
-  UTC: 'Z',
-  GMT: 'Z',
-};
-
-const MONTH_MAP: Record<string, number> = {
-  jan: 1,
-  feb: 2,
-  mar: 3,
-  apr: 4,
-  may: 5,
-  jun: 6,
-  jul: 7,
-  aug: 8,
-  sep: 9,
-  oct: 10,
-  nov: 11,
-  dec: 12,
-};
-
-/**
- * Parses an extracted timestamp without ever guessing "now" or forcing server UTC onto a local time:
- * - Explicit timezone -> exact UTC ISO string in `executedAt`.
- * - Wall-clock date+time without timezone (e.g. "Jan 1, 2026 7:05 PM") -> `executedLocal` ("2026-01-01T19:05")
- *   for the browser to convert in the player's own timezone.
- * - Missing/unparseable -> both null so the UI marks time as missing.
- */
-export function parseExtractedTime(raw: string | null): {
-  executedAt: string | null;
-  executedLocal: string | null;
-} {
-  if (!raw || !raw.trim()) return { executedAt: null, executedLocal: null };
-  const s = raw.trim();
-
-  // ISO with explicit offset / Z
-  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
-    const ms = Date.parse(s);
-    if (Number.isFinite(ms) && ms <= Date.now() + 60_000)
-      return { executedAt: new Date(ms).toISOString(), executedLocal: null };
-    return { executedAt: null, executedLocal: null };
-  }
-
-  // Named timezone suffix (EST, EDT, CST, PST, ET, CT, MT, PT, UTC, GMT)
-  const tzMatch = /\b(EST|EDT|CST|CDT|MST|MDT|PST|PDT|UTC|GMT|ET|CT|MT|PT)\b/i.exec(s);
-  if (tzMatch) {
-    const tz = tzMatch[1].toUpperCase();
-    const cleaned = s.replace(tzMatch[0], '').trim();
-    const local = parseWallClock(cleaned);
-    if (local) {
-      let offset = US_ZONE_OFFSETS[tz];
-      if (!offset) {
-        // Map bare ET/CT/MT/PT using month-aware standard/daylight approximation via IANA zone.
-        const iana =
-          tz === 'ET'
-            ? 'America/New_York'
-            : tz === 'CT'
-              ? 'America/Chicago'
-              : tz === 'MT'
-                ? 'America/Denver'
-                : 'America/Los_Angeles';
-        const iso = wallClockInZoneToIso(local, iana);
-        if (iso && Date.parse(iso) <= Date.now() + 60_000)
-          return { executedAt: iso, executedLocal: null };
-      } else {
-        const ms = Date.parse(`${local}:00${offset}`);
-        if (Number.isFinite(ms) && ms <= Date.now() + 60_000)
-          return { executedAt: new Date(ms).toISOString(), executedLocal: null };
-      }
-    }
-    const ms = Date.parse(s);
-    if (Number.isFinite(ms) && ms <= Date.now() + 60_000)
-      return { executedAt: new Date(ms).toISOString(), executedLocal: null };
-    return { executedAt: null, executedLocal: null };
-  }
-
-  // No timezone on the screenshot -> keep wall-clock local string for the browser to interpret.
-  const local = parseWallClock(s);
-  return local
-    ? { executedAt: null, executedLocal: local }
-    : { executedAt: null, executedLocal: null };
-}
-
-function parseWallClock(s: string): string | null {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  // ISO-like without offset: 2026-01-01T19:05 or 2026-01-01 19:05
-  let m = /^(\d{4})-(\d{2})-(\d{2})[T\s](\d{1,2}):(\d{2})/.exec(s);
-  if (m) {
-    const [, y, mo, d, h, mi] = m;
-    return `${y}-${mo}-${d}T${pad(Number(h))}:${mi}`;
-  }
-  // "Jan 1, 2026, 7:05 PM" or "January 1 2026 19:05"
-  m =
-    /^([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4}),?\s*(?:at\s+)?(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i.exec(
-      s,
-    );
-  if (m) {
-    const mon = MONTH_MAP[m[1].slice(0, 3).toLowerCase()];
-    if (!mon) return null;
-    let h = Number(m[4]);
-    const ap = m[6]?.toUpperCase();
-    if (ap === 'PM' && h < 12) h += 12;
-    if (ap === 'AM' && h === 12) h = 0;
-    return `${m[3]}-${pad(mon)}-${pad(Number(m[2]))}T${pad(h)}:${m[5]}`;
-  }
-  // "01/01/2026 7:05 PM"
-  m = /^(\d{1,2})\/(\d{1,2})\/(\d{4}),?\s+(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i.exec(s);
-  if (m) {
-    let h = Number(m[4]);
-    const ap = m[6]?.toUpperCase();
-    if (ap === 'PM' && h < 12) h += 12;
-    if (ap === 'AM' && h === 12) h = 0;
-    return `${m[3]}-${pad(Number(m[1]))}-${pad(Number(m[2]))}T${pad(h)}:${m[5]}`;
-  }
-  return null;
-}
-
-function wallClockInZoneToIso(localYmdHm: string, timeZone: string): string | null {
-  const utcGuess = Date.parse(`${localYmdHm}:00Z`);
-  if (!Number.isFinite(utcGuess)) return null;
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    })
-      .formatToParts(new Date(utcGuess))
-      .map((p) => [p.type, p.value]),
-  );
-  const shown = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute);
-  const offsetMs = shown - utcGuess;
-  return new Date(utcGuess - offsetMs).toISOString();
-}
-
-function sideLooksWrong(
-  outcome: 'yes' | 'no',
-  priceStr: string,
-  yesAsk: string | null,
-  noAsk: string | null,
-): string | null {
-  if (!yesAsk || !noAsk || !priceStr) return null;
-  const p = Number(priceStr);
-  const side = Number(outcome === 'no' ? noAsk : yesAsk);
-  const other = Number(outcome === 'no' ? yesAsk : noAsk);
-  if (!(p > 0) || !(side > 0) || !(other > 0)) return null;
-  if (Math.abs(p - other) + 0.05 < Math.abs(p - side)) {
-    return `Side may be flipped: entry ${(p * 100).toFixed(1)}¢ is closer to ${outcome === 'no' ? 'YES' : 'NO'} (${(other * 100).toFixed(1)}¢) than ${outcome.toUpperCase()} (${(side * 100).toFixed(1)}¢).`;
-  }
-  return null;
-}
-
 export async function buildReviewCards(
   trades: readonly ExtractedTrade[],
   context: {
@@ -1020,10 +712,10 @@ export async function buildReviewCards(
     coinbaseRequest?: typeof fetch;
     deadlineMs?: number;
   } = {},
-): Promise<ReviewTradeCard[]> {
-  const cards: ReviewTradeCard[] = [];
+): Promise<Card[]> {
+  const cards: Card[] = [];
   const cbReq = deps.coinbaseRequest ?? deps.request ?? fetch;
-  const deadline = deps.deadlineMs ?? Date.now() + 75_000;
+  const deadline = deps.deadlineMs ?? Date.now() + 45_000;
   const outerSignal = deps.signal ?? deps.openai?.signal;
   const deadlineCtrl = new AbortController();
   const deadlineTimer = setTimeout(
@@ -1034,7 +726,6 @@ export async function buildReviewCards(
   const signal = outerSignal
     ? AbortSignal.any([outerSignal, deadlineCtrl.signal])
     : deadlineCtrl.signal;
-  const remainingMs = () => Math.max(0, deadline - Date.now());
   try {
     const isDuplicate = (instrumentId: string | undefined, qty: string, action: 'buy' | 'sell') => {
       if (!instrumentId || !qty) return false;
@@ -1052,141 +743,49 @@ export async function buildReviewCards(
       });
     };
 
-    // Pre-match all Kalshi prediction/sportsbook/parlay legs across all trades with bounded batched AI picking.
-    type PendingLegJob = {
-      tradeIdx: number;
-      legIdx: number;
-      leg: ExtractedLeg;
-      betText: string;
-      candidates: KalshiCandidate[];
-      alts: ReturnType<typeof toAlt>[];
-      result: MatchedLegResult | null;
-    };
-    const kalshiJobsByTrade = new Map<number, PendingLegJob[]>();
+    const isContractTrade = (t: ExtractedTrade) =>
+      t.type === 'prediction' ||
+      /kalshi|robinhood/i.test(t.app ?? '') ||
+      (t.side !== null && t.odds === null);
+
+    const jobs: (LegJob & { trade: number })[] = trades.flatMap((t, trade) => {
+      if (['stock', 'etf', 'option', 'crypto', 'perp'].includes(t.type)) return [];
+      const isContract = isContractTrade(t);
+      const tradedOn = readDate(t.time ?? '');
+      if (t.type !== 'parlay' && t.legs.length < 2)
+        return [{ trade, isContract, tradedOn, leg: t }];
+      const parent = readWording(t, false);
+      return t.legs.map((leg) => ({
+        trade,
+        isContract,
+        tradedOn,
+        leg: {
+          ...leg,
+          league: leg.league ?? parent.league,
+          eventDate: leg.eventDate ?? t.eventDate,
+          game: leg.game ?? t.game,
+          teamsOrPlayer:
+            leg.teamsOrPlayer.length >= 2
+              ? leg.teamsOrPlayer
+              : [...new Set([...leg.teamsOrPlayer, ...t.teamsOrPlayer])],
+        },
+      }));
+    });
+    const matches = await matchKalshiLegs(jobs, { ...deps, signal, deadlineMs: deadline });
 
     for (let idx = 0; idx < trades.length; idx++) {
       const t = trades[idx];
-      if (
-        t.type === 'stock' ||
-        t.type === 'etf' ||
-        t.type === 'option' ||
-        t.type === 'crypto' ||
-        t.type === 'perp'
-      )
-        continue;
-      const isParlay = t.type === 'parlay' || t.legs.length >= 2;
-      const keepSide =
-        t.type === 'prediction' || (t.type === 'parlay' && /kalshi|robinhood/i.test(t.app || ''));
-      const rawLegs: ExtractedLeg[] = isParlay
-        ? t.legs.map((leg) => ({
-            ...leg,
-            side: keepSide ? leg.side : null,
-            league: leg.league || t.league,
-            eventDate: leg.eventDate || t.eventDate,
-            teamsOrPlayer:
-              leg.teamsOrPlayer.length >= 2 || !t.teamsOrPlayer.length
-                ? leg.teamsOrPlayer
-                : [...new Set([...leg.teamsOrPlayer, ...t.teamsOrPlayer])],
-          }))
-        : [
-            {
-              exactWording: t.exactWording,
-              teamsOrPlayer: t.teamsOrPlayer,
-              pickedTeamOrPlayer: t.pickedTeamOrPlayer,
-              league: t.league,
-              market: t.market,
-              stat: t.stat,
-              period: t.period,
-              line: t.line,
-              overUnder: t.overUnder,
-              side: keepSide ? t.side : null,
-              eventDate: t.eventDate,
-              symbol: t.symbol,
-            },
-          ];
-      kalshiJobsByTrade.set(
-        idx,
-        rawLegs.map((leg, legIdx) => ({
-          tradeIdx: idx,
-          legIdx,
-          leg,
-          betText: describeExtractedLeg(leg),
-          candidates: [],
-          alts: [],
-          result: null,
-        })),
-      );
-    }
-
-    const allJobs = [...kalshiJobsByTrade.values()].flat();
-    if (allJobs.length) {
-      // 1. Fetch Kalshi candidates for all legs in parallel (capped concurrency 4, respecting shared deadline).
-      await parallelLimit(allJobs, 4, async (job) => {
-        if (signal.aborted || remainingMs() < 100) {
-          const empty = emptyLegResult(job.betText);
-          empty.kalshiError = true;
-          job.result = empty;
-          return;
-        }
-        const status: KalshiSearchStatus = { kalshiError: false, partial: false };
-        const candidates = await findKalshiCandidates(job.leg, { ...deps, signal, status });
-        job.candidates = candidates;
-        job.alts = candidates.slice(0, 12).map(toAlt);
-        if (!candidates.length) {
-          const empty = emptyLegResult(job.betText);
-          if (status.kalshiError) empty.kalshiError = true;
-          job.result = empty;
-          return;
-        }
-        const det = matchKalshiDeterministically(job.leg, candidates);
-        if (det) job.result = deterministicResult(job.betText, det, job.alts);
-      });
-
-      // 2. Batch all remaining undecided legs into at most MAX_PICK_CALLS paid AI calls within the shared deadline.
-      const undecided = allJobs.filter((j) => !j.result && j.candidates.length > 0);
-      let pickCalls = 0;
-      for (let i = 0; i < undecided.length; i += PICK_BATCH_SIZE) {
-        const slice = undecided.slice(i, i + PICK_BATCH_SIZE);
-        if (pickCalls >= MAX_PICK_CALLS || signal?.aborted || remainingMs() < 4000) {
-          for (const j of slice) j.result = emptyLegResult(j.betText, j.alts);
-          continue;
-        }
-        pickCalls++;
-        try {
-          const pickedMap = await pickCandidateContractsBatch(
-            slice.map((j, k) => ({
-              id: `${j.tradeIdx}:${j.legIdx}:${k}`,
-              bet: j.leg,
-              candidates: j.candidates.map(toSummary),
-            })),
-            {
-              ...deps.openai,
-              signal,
-              timeoutMs: Math.min(deps.openai?.timeoutMs ?? 25_000, remainingMs()),
-            },
-          );
-          for (let k = 0; k < slice.length; k++) {
-            const j = slice[k];
-            const picked = pickedMap.get(`${j.tradeIdx}:${j.legIdx}:${k}`) ?? {
-              ticker: null,
-              outcome: null,
-            };
-            j.result = verifyAiPick(j.leg, j.betText, picked, j.candidates, j.alts);
-          }
-        } catch {
-          for (const j of slice) j.result = emptyLegResult(j.betText, j.alts);
-        }
-      }
-    }
-
-    for (let idx = 0; idx < trades.length; idx++) {
-      const t = trades[idx];
-      const isCashOut = t.status === 'cashed_out';
+      const isBet = !['stock', 'etf', 'option', 'crypto', 'perp'].includes(t.type);
+      const isContract = isBet && isContractTrade(t);
+      // A sportsbook has no sell order: closing a bet there is a cash-out.
+      const isCashOut =
+        t.status === 'cashed_out' || (isBet && !isContract && t.action === 'sell' && !t.status);
       const action: 'buy' | 'sell' = t.action === 'sell' || isCashOut ? 'sell' : 'buy';
-      let alreadyDecided = t.status === 'won' || t.status === 'lost';
+      let alreadyDecided = isBet && (t.status === 'won' || t.status === 'lost');
       const warnings: string[] = [];
+      const matchWarnings: string[] = [];
       const missingFields: string[] = [];
-      const platform = (t.app || '').trim();
+      const platform = platformName(t.app ?? '');
       if (!platform) missingFields.push('platform');
       const fee = t.fee !== null && t.fee >= 0 ? new Decimal(t.fee).toFixed() : '0';
       const { executedAt, executedLocal } = parseExtractedTime(t.time);
@@ -1198,10 +797,16 @@ export async function buildReviewCards(
         );
       if (t.bonusBet)
         warnings.push('Marked as a bonus or free bet. Check whether it counts under the rules.');
+      if (t.status === 'pending' && (!isBet || isContract))
+        warnings.push('This order is not filled yet. Add it once it is.');
+
+      // In a plain list of holdings the reader may take the ticker for the picked option.
+      const pick = t.pickedTeamOrPlayer ?? '';
+      const ticker = t.symbol ?? (/^[A-Z]{1,5}([.-][A-Z]{1,4})?$/.test(pick) ? pick : '');
 
       // --- Stocks, ETFs, Options (Alpaca) ---
       if (t.type === 'stock' || t.type === 'etf' || t.type === 'option') {
-        const sym = (t.symbol || '').toUpperCase().replace(/[^A-Z0-9.]/g, '');
+        const sym = ticker.toUpperCase().replace(/[^A-Z0-9.]/g, '');
         const provider = context.alpacaConfigured ? 'alpaca' : 'manual';
         let instrument: Instrument | null = null;
         if (t.type === 'option') {
@@ -1244,18 +849,10 @@ export async function buildReviewCards(
               providerId: provider === 'alpaca' ? sym : '',
             };
         }
-        const quantity =
-          t.quantity !== null && t.quantity > 0
-            ? new Decimal(t.quantity).toFixed()
-            : t.stake !== null && t.price !== null && t.price > 0 && t.type !== 'option'
-              ? new Decimal(t.stake).div(t.price).toDecimalPlaces(8, Decimal.ROUND_DOWN).toFixed()
-              : '';
-        const price =
-          t.price !== null && t.price >= 0
-            ? new Decimal(t.price).toFixed()
-            : t.stake !== null && t.quantity !== null && t.quantity > 0 && t.type !== 'option'
-              ? new Decimal(t.stake).div(t.quantity).toDecimalPlaces(4).toFixed()
-              : '';
+        const { quantity, price, warning } = readUnits(t, {
+          multiplier: t.type === 'option' ? 100 : 1,
+        });
+        if (warning) warnings.push(warning);
         if (!quantity) missingFields.push('quantity');
         if (!price) missingFields.push('price');
 
@@ -1279,41 +876,25 @@ export async function buildReviewCards(
           });
           if (held && new Decimal(held.quantity).gt(0)) {
             instrument = held.instrument;
-            const heldQty = new Decimal(held.quantity);
-            maxSellQuantity = heldQty.toFixed();
-            if (quantity && new Decimal(quantity).gt(heldQty)) {
-              warnings.push(
-                `You only hold ${heldQty.toFixed()} — reduce the quantity before posting.`,
-              );
-            }
+            maxSellQuantity = new Decimal(held.quantity).toFixed();
           } else {
             maxSellQuantity = '0';
-            warnings.push('No matching open holding found to sell.');
           }
         }
 
         if (isDuplicate(instrument?.id, quantity, action))
           warnings.push('A trade with the same contract and quantity is already on the tape.');
 
-        const sellExceeded =
-          maxSellQuantity !== null &&
-          (maxSellQuantity === '0' || (!!quantity && new Decimal(quantity).gt(maxSellQuantity)));
-
         cards.push({
           id: `card-${idx}`,
-          selected:
-            !alreadyDecided &&
-            !t.bonusBet &&
-            !sellExceeded &&
-            !warnings.some((w) => w.includes('already on the tape')) &&
-            !!instrument &&
-            missingFields.length === 0,
+          selected: false,
           action,
           kind: t.type,
           platform,
+          sportsbook: false,
           bet: null,
           eventSummary: null,
-          matchQuality: instrument ? 'exact' : 'none',
+          matchQuality: !instrument ? 'none' : warning ? 'check' : 'exact',
           closestNote: null,
           instrument,
           quantity,
@@ -1332,6 +913,7 @@ export async function buildReviewCards(
           bonusBet: t.bonusBet,
           alreadyDecided,
           warnings,
+          matchWarnings,
           missingFields,
           legs: [],
           alternatives: [],
@@ -1352,7 +934,7 @@ export async function buildReviewCards(
 
       // --- Crypto & Crypto Perps (Coinbase) ---
       if (t.type === 'crypto' || t.type === 'perp') {
-        const sym = (t.symbol || '')
+        const sym = ticker
           .toUpperCase()
           .replace(/[^A-Z0-9-]/g, '')
           .replace(/-USD$/, '');
@@ -1365,8 +947,7 @@ export async function buildReviewCards(
             const products = await futuresProducts();
             const p = products.find(
               (x: { id: string; base: string; label: string; multiplier: string }) =>
-                x.id.toUpperCase() === (t.symbol || '').toUpperCase() ||
-                x.base.toUpperCase() === sym,
+                x.id.toUpperCase() === ticker.toUpperCase() || x.base.toUpperCase() === sym,
             );
             if (p) {
               instrument = {
@@ -1386,9 +967,6 @@ export async function buildReviewCards(
           if (!instrument) missingFields.push('futures contract');
           if (action === 'buy') {
             missingFields.push('leverage');
-            warnings.push(
-              'Perpetual futures require leverage or opening margin. Enter leverage below or use Enter by hand.',
-            );
           }
         } else {
           const spot = sym ? await checkCoinbaseSpot(sym, cbReq, signal) : null;
@@ -1419,19 +997,11 @@ export async function buildReviewCards(
             missingFields.push('symbol');
           }
         }
-        const quantity =
-          t.quantity !== null && t.quantity > 0
-            ? new Decimal(t.quantity).toFixed()
-            : t.stake !== null && t.price !== null && t.price > 0
-              ? new Decimal(t.stake).div(t.price).toDecimalPlaces(8, Decimal.ROUND_DOWN).toFixed()
-              : '';
-        // Never silently guess entry price from live spot when screenshot omitted price (Finding 10).
-        const price =
-          t.price !== null && t.price >= 0
-            ? new Decimal(t.price).toFixed()
-            : t.stake !== null && t.quantity !== null && t.quantity > 0
-              ? new Decimal(t.stake).div(t.quantity).toDecimalPlaces(4).toFixed()
-              : '';
+        // Perpetuals can have a contract size, so their total is not comparable here.
+        const { quantity, price, warning } = readUnits(
+          t.type === 'perp' ? { ...t, stake: null } : t,
+        );
+        if (warning) warnings.push(warning);
         if (!quantity) missingFields.push('quantity');
         if (!price) missingFields.push('price');
 
@@ -1447,41 +1017,25 @@ export async function buildReviewCards(
           );
           if (held && new Decimal(held.quantity).gt(0)) {
             instrument = held.instrument;
-            const heldQty = new Decimal(held.quantity);
-            maxSellQuantity = heldQty.toFixed();
-            if (quantity && new Decimal(quantity).gt(heldQty)) {
-              warnings.push(
-                `You only hold ${heldQty.toFixed()} — reduce the quantity before posting.`,
-              );
-            }
+            maxSellQuantity = new Decimal(held.quantity).toFixed();
           } else {
             maxSellQuantity = '0';
-            warnings.push('No matching open holding found to sell.');
           }
         }
 
         if (isDuplicate(instrument?.id, quantity, action))
           warnings.push('A trade with the same contract and quantity is already on the tape.');
 
-        const sellExceeded =
-          maxSellQuantity !== null &&
-          (maxSellQuantity === '0' || (!!quantity && new Decimal(quantity).gt(maxSellQuantity)));
-
         cards.push({
           id: `card-${idx}`,
-          selected:
-            !alreadyDecided &&
-            !t.bonusBet &&
-            !sellExceeded &&
-            !warnings.some((w) => w.includes('already on the tape')) &&
-            !!instrument &&
-            missingFields.length === 0,
+          selected: false,
           action,
           kind: t.type,
           platform,
+          sportsbook: false,
           bet: null,
           eventSummary: null,
-          matchQuality: instrument ? 'exact' : 'none',
+          matchQuality: !instrument ? 'none' : warning ? 'check' : 'exact',
           closestNote: null,
           instrument,
           quantity,
@@ -1500,6 +1054,7 @@ export async function buildReviewCards(
           bonusBet: t.bonusBet,
           alreadyDecided,
           warnings,
+          matchWarnings,
           missingFields,
           legs: [],
           alternatives: [],
@@ -1516,61 +1071,39 @@ export async function buildReviewCards(
       }
 
       // --- Kalshi predictions, sportsbook single bets, and parlays ---
-      const jobs = kalshiJobsByTrade.get(idx) ?? [];
-      const matchedLegs: MatchedLegResult[] = jobs.map(
-        (j) => j.result ?? emptyLegResult(j.betText, j.alts),
-      );
+      const matchedLegs = matches.filter((_, i) => jobs[i].trade === idx);
       const isParlay = t.type === 'parlay' || matchedLegs.length >= 2;
 
-      // Derive quantity & price (never use betToContracts for a cash-out — cash-outs use the held quantity!).
+      // Sportsbook bets become contracts from stake and payout; event contracts show both themselves.
+      // A cash-out is sized by the held position further down.
       let quantity = '';
       let price = '';
-      const totalPayout =
-        t.payout !== null && t.payout > 0
-          ? t.payout
-          : t.stake !== null && t.toWin !== null && t.toWin > 0
-            ? Number(new Decimal(t.stake).plus(t.toWin).toFixed(2))
-            : null;
-
+      const amountWarnings: string[] = [];
+      const toPay =
+        t.payout ??
+        (t.stake !== null && t.toWin ? new Decimal(t.stake).plus(t.toWin).toNumber() : null);
       if (!isCashOut) {
-        if (t.type === 'prediction' && t.quantity !== null && t.quantity > 0 && t.price !== null) {
-          quantity = new Decimal(t.quantity).toFixed();
-          const rawP = new Decimal(t.price);
-          price = (rawP.gt(1) ? rawP.div(100) : rawP).toDecimalPlaces(12).toFixed();
-        } else if (t.stake !== null && t.stake > 0 && (totalPayout !== null || t.odds !== null)) {
-          // Check consistency between payout and odds when both are shown (Finding 8).
-          if (totalPayout !== null && t.odds !== null) {
-            try {
-              const expected = americanOddsPayout(t.stake, t.odds).toNumber();
-              if (Math.abs(totalPayout - expected) > Math.max(0.05, expected * 0.015)) {
-                warnings.push(
-                  `Payout ($${totalPayout.toFixed(2)}) does not match $${t.stake.toFixed(2)} at ${t.odds > 0 ? '+' : ''}${t.odds} (expected ~$${expected.toFixed(2)}). Check whether net winnings were read as total payout.`,
-                );
-              }
-            } catch {
-              // ignore invalid odds value
-            }
-          }
+        const units = readUnits(t, { isContract: true });
+        if (isContract && units.quantity && units.price) {
+          ({ quantity, price } = units);
+          if (units.warning) amountWarnings.push(units.warning);
+        } else if (t.stake !== null && (toPay !== null || t.odds !== null)) {
+          if (toPay !== null && t.odds !== null && !payoutFitsOdds(t.stake, t.odds, toPay))
+            amountWarnings.push(
+              `The payout of $${toPay.toFixed(2)} does not match $${t.stake.toFixed(2)} at ${t.odds > 0 ? '+' : ''}${t.odds}. Check whether it is the total payout.`,
+            );
           try {
-            const sized = betToContracts({ stake: t.stake, payout: totalPayout, odds: t.odds });
-            quantity = sized.quantity;
-            price = sized.price;
+            ({ quantity, price } = betToContracts({ stake: t.stake, payout: toPay, odds: t.odds }));
           } catch {
-            warnings.push('Check stake, odds, and payout — they do not match.');
+            amountWarnings.push('Check stake and payout: they do not match.');
           }
-        } else if (t.quantity !== null && t.quantity > 0 && t.price !== null) {
-          quantity = new Decimal(t.quantity).toFixed();
-          const rawP = new Decimal(t.price);
-          price = (rawP.gt(1) ? rawP.div(100) : rawP).toDecimalPlaces(12).toFixed();
-        } else if (t.stake !== null && t.stake > 0 && t.price !== null && t.price > 0) {
-          const rawP = new Decimal(t.price);
-          const p = rawP.gt(1) ? rawP.div(100) : rawP;
-          if (p.gt(0) && p.lte(1)) {
-            price = p.toDecimalPlaces(12).toFixed();
-            quantity = new Decimal(t.stake).div(p).toDecimalPlaces(2, Decimal.ROUND_DOWN).toFixed();
-          }
-        }
+        } else if (isContract) ({ quantity, price } = units);
       }
+      const shownLegs = Number(/\b(\d+)[\s-]*(?:picks?|legs?)\b/i.exec(t.exactWording ?? '')?.[1]);
+      if (isParlay && shownLegs && shownLegs !== matchedLegs.length)
+        warnings.push(
+          `The screenshot says ${shownLegs} legs, but ${matchedLegs.length} could be read. Add a screenshot that shows all of them.`,
+        );
 
       // Build instrument (ordinary Kalshi contract for single non-tie; leg instrument for parlay or whole-number tie).
       let instrument: Instrument | null = null;
@@ -1616,17 +1149,17 @@ export async function buildReviewCards(
           };
         }
         if (!isCashOut) {
-          const sideWarn = sideLooksWrong(mOutcome, price, m.yesAsk, m.noAsk);
-          if (sideWarn) warnings.push(sideWarn);
+          const sideWarn = sideLooksWrong(mOutcome, price, m);
+          if (sideWarn) matchWarnings.push(sideWarn);
         }
         if (m.warningNote) {
-          warnings.push(m.warningNote);
+          matchWarnings.push(m.warningNote);
         } else if (m.ambiguousGame) {
-          warnings.push(
+          matchWarnings.push(
             'Multiple open games match this bet (no date shown). Confirm the game and date before posting.',
           );
         } else if (matchQuality === 'check') {
-          warnings.push(
+          matchWarnings.push(
             'Could not verify every detail automatically. Check this contract before posting.',
           );
         }
@@ -1639,7 +1172,7 @@ export async function buildReviewCards(
         }));
         const distinctKeys = new Set(legs.map((l) => `${l.ticker}:${l.outcome}`));
         if (distinctKeys.size !== legs.length) {
-          warnings.push(
+          matchWarnings.push(
             'Two parlay legs matched the same Kalshi contract. Choose another contract.',
           );
         }
@@ -1650,15 +1183,15 @@ export async function buildReviewCards(
         if (legNotes.length || matchedLegs.some((m) => m.ambiguousGame)) {
           matchQuality = 'check';
           if (legNotes.length) {
-            warnings.push(...legNotes);
+            matchWarnings.push(...legNotes);
           } else {
-            warnings.push(
+            matchWarnings.push(
               'Multiple open games match one or more legs (no date shown). Confirm the games and dates before posting.',
             );
           }
         } else if (matchedLegs.some((m) => m.matchQuality === 'check')) {
           matchQuality = 'check';
-          warnings.push(
+          matchWarnings.push(
             'One or more parlay legs could not be fully verified. Check every leg before posting.',
           );
         } else {
@@ -1684,7 +1217,7 @@ export async function buildReviewCards(
         matchQuality = 'none';
         if (!alreadyDecided) missingFields.push('contract');
         const hadKalshiError = matchedLegs.some((m) => m.kalshiError);
-        warnings.push(
+        matchWarnings.push(
           hadKalshiError
             ? 'Could not reach Kalshi right now. Try again in a moment or choose a contract below.'
             : matchedLegs.length > 1
@@ -1693,7 +1226,16 @@ export async function buildReviewCards(
         );
       }
 
+      warnings.push(...amountWarnings);
+      if (amountWarnings.length && matchQuality === 'exact') matchQuality = 'check';
+
       // Sells and cash-outs must match an open holding the player holds (Findings 7, 9, 10).
+      // The slip may still show what the bet would have paid, which is not the cash-out.
+      const wouldHavePaid =
+        t.stake !== null && t.odds !== null && t.payout !== null
+          ? payoutFitsOdds(t.stake, t.odds, t.payout)
+          : t.toWin !== null;
+      const cashOutDollars = t.cashOut ?? (wouldHavePaid ? null : t.payout);
       let maxSellQuantity: string | null = null;
       if (action === 'sell') {
         const legSig = instrument?.legs?.length
@@ -1724,7 +1266,6 @@ export async function buildReviewCards(
           if (isCashOut) {
             // A full cash-out closes the entire held quantity at cash-out dollars / held contracts!
             quantity = heldQty.toFixed();
-            const cashOutDollars = t.payout !== null && t.payout > 0 ? t.payout : null;
             if (cashOutDollars !== null) {
               const unit = new Decimal(cashOutDollars).div(heldQty);
               if (unit.gt(1)) {
@@ -1736,65 +1277,36 @@ export async function buildReviewCards(
                 price = unit.toDecimalPlaces(12).toFixed();
               }
             }
-          } else {
-            if (!quantity) quantity = heldQty.toFixed();
-            if (new Decimal(quantity).gt(heldQty)) {
-              warnings.push(
-                `You only hold ${heldQty.toFixed()} contracts — reduce the quantity before posting.`,
-              );
-            }
-          }
+          } else if (!quantity) quantity = heldQty.toFixed();
         } else {
           maxSellQuantity = '0';
           if (isCashOut) {
             alreadyDecided = true;
             warnings.push('This bet is already cashed out and does not match an open position.');
-          } else {
-            warnings.push('No matching open holding found to sell.');
           }
         }
       }
 
-      if (!quantity) missingFields.push('quantity');
-      if (!price) missingFields.push('price');
+      const stake = isCashOut ? cashOutDollars : t.stake;
+      const payout = quantity || (toPay === null ? '' : String(toPay));
+      if (isContract) {
+        if (!quantity) missingFields.push('quantity');
+        if (!price) missingFields.push('price');
+      } else {
+        if (stake === null) missingFields.push('stake');
+        if (!payout) missingFields.push('payout');
+      }
 
       if (isDuplicate(instrument?.id, quantity, action))
         warnings.push('A trade with the same contract and quantity is already on the tape.');
 
-      const sellExceeded =
-        maxSellQuantity !== null &&
-        (maxSellQuantity === '0' || (!!quantity && new Decimal(quantity).gt(maxSellQuantity)));
-      const hasBlockingWarning = warnings.some(
-        (w) =>
-          w.includes('already on the tape') ||
-          w.includes('No matching open holding') ||
-          w.includes('same Kalshi contract') ||
-          w.includes('You only hold') ||
-          w.includes('does not match') ||
-          w.includes('exceeds held payout') ||
-          w.includes('Could not verify') ||
-          w.includes('could not be fully verified') ||
-          w.includes('Multiple open games') ||
-          w.includes('more than one open ticket') ||
-          w.includes('Slip date (') ||
-          w.includes('partial game list') ||
-          w.includes('Could not reach Kalshi'),
-      );
-
       cards.push({
         id: `card-${idx}`,
-        selected:
-          !alreadyDecided &&
-          !t.bonusBet &&
-          !sellExceeded &&
-          matchQuality !== 'check' &&
-          matchQuality !== 'none' &&
-          !hasBlockingWarning &&
-          !!instrument &&
-          missingFields.length === 0,
+        selected: false,
         action,
         kind: 'prediction',
         platform,
+        sportsbook: !isContract,
         bet: betNote,
         eventSummary: matchedLegs.length === 1 ? matchedLegs[0].eventSummary : null,
         matchQuality,
@@ -1804,8 +1316,8 @@ export async function buildReviewCards(
         price,
         fee,
         leverage: '',
-        stake: t.stake !== null ? String(t.stake) : '',
-        payout: totalPayout !== null ? String(totalPayout) : '',
+        stake: stake === null ? '' : String(stake),
+        payout,
         odds: t.odds !== null ? (t.odds > 0 ? `+${t.odds}` : String(t.odds)) : '',
         executedAt,
         executedLocal,
@@ -1816,6 +1328,7 @@ export async function buildReviewCards(
         bonusBet: t.bonusBet,
         alreadyDecided,
         warnings,
+        matchWarnings,
         missingFields,
         legs: matchedLegs,
         alternatives: matchedLegs.length === 1 ? matchedLegs[0].alternatives : [],
@@ -1830,7 +1343,7 @@ export async function buildReviewCards(
       });
     }
 
-    return cards;
+    return cards.map((c) => ({ ...c, selected: isReady(c) }));
   } finally {
     clearTimeout(deadlineTimer);
   }

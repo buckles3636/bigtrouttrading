@@ -16,12 +16,10 @@ import {
 import { buildLegInstrument, type Event } from '../server/ledger.ts';
 import { extractTradesFromImages, type ExtractedTrade } from '../server/screenshot-ai.ts';
 import { validateScreenshotImages } from '../server/screenshot-images.ts';
-import {
-  buildReviewCards,
-  matchKalshiLeg,
-  parseExtractedTime,
-  selectLineCandidate,
-} from '../server/screenshot-matcher.ts';
+import { buildReviewCards, selectLineCandidate } from '../server/screenshot-matcher.ts';
+import { parseExtractedTime } from '../server/screenshot-time.ts';
+import { sellProblem } from '../shared/review-card.ts';
+import { leg, matchLeg, mkAiWorld, mkMkt, trade } from './screenshot-helpers.ts';
 
 // Minimal valid PNG buffer of arbitrary header dimensions (for magic-byte + dimension tests).
 function makePng(width: number, height: number, animated = false): string {
@@ -265,9 +263,7 @@ test('Prompt injection in AI extraction or picker cannot inject unlisted tickers
             {
               type: 'output_text',
               text: JSON.stringify({
-                ticker: 'UNLISTED-INJECTED',
-                outcome: 'yes',
-                reason: 'hacked',
+                picks: [{ id: '0', ticker: 'UNLISTED-INJECTED', outcome: 'yes', reason: 'hacked' }],
               }),
             },
           ],
@@ -329,7 +325,7 @@ test('Prompt injection in AI extraction or picker cannot inject unlisted tickers
     return new Response('{}', { status: 404 });
   }) as typeof fetch;
 
-  const matched = await matchKalshiLeg(
+  const matched = await matchLeg(
     {
       exactWording: extracted.trades[0].exactWording,
       teamsOrPlayer: extracted.trades[0].teamsOrPlayer,
@@ -379,7 +375,7 @@ test('Prompt injection in AI extraction or picker cannot inject unlisted tickers
       });
     return new Response('{}', { status: 404 });
   }) as typeof fetch;
-  const pol = await matchKalshiLeg(
+  const pol = await matchLeg(
     {
       exactWording: 'Fed rate cut in January',
       teamsOrPlayer: [],
@@ -443,38 +439,18 @@ test('buildReviewCards flags duplicates, bonus bets, decided bets, wrong side, a
       },
     },
   ];
-  const baseTrade = (over: Partial<ExtractedTrade>): ExtractedTrade => ({
-    app: 'Robinhood',
-    action: 'buy',
-    type: 'stock',
-    symbol: 'AAPL',
-    exactWording: null,
-    teamsOrPlayer: [],
-    pickedTeamOrPlayer: null,
-    league: null,
-    market: null,
-    stat: null,
-    period: null,
-    line: null,
-    overUnder: null,
-    side: null,
-    eventDate: null,
-    optionExpiry: null,
-    optionStrike: null,
-    optionType: null,
-    stake: null,
-    odds: null,
-    payout: null,
-    toWin: null,
-    quantity: 2,
-    price: 200,
-    fee: 0,
-    time: null,
-    status: 'open',
-    bonusBet: false,
-    legs: [],
-    ...over,
-  });
+  const baseTrade = (over: Partial<ExtractedTrade>) =>
+    trade({
+      app: 'Robinhood',
+      type: 'stock',
+      symbol: 'AAPL',
+      quantity: 2,
+      price: 200,
+      priceLabel: 'Filled price',
+      fee: 0,
+      time: null,
+      ...over,
+    });
 
   const fakeKalshi = (async (url: any) => {
     const u = String(url);
@@ -526,7 +502,7 @@ test('buildReviewCards flags duplicates, bonus bets, decided bets, wrong side, a
       // Bonus bet -> unticked with warning
       baseTrade({ symbol: 'MSFT', quantity: 1, price: 400, bonusBet: true }),
       // Already decided won bet -> alreadyDecided=true, unticked
-      baseTrade({ symbol: 'NVDA', quantity: 1, price: 150, status: 'won' }),
+      baseTrade({ type: 'sports_bet', stake: 10, payout: 20, status: 'won' }),
       // Cash-out of held whole-number-line bet -> matched to exact held instrument keeping original stakeBack!
       baseTrade({
         app: 'DraftKings',
@@ -622,37 +598,23 @@ test('buildReviewCards inherits parent matchup context into SGP player-prop legs
 
   const cards = await buildReviewCards(
     [
-      {
+      trade({
         app: 'DraftKings',
         action: 'buy',
         type: 'parlay',
-        symbol: null,
         exactWording: 'SGP · 2 LEGS',
         teamsOrPlayer: ['San Antonio Spurs', 'Washington Wizards'],
-        pickedTeamOrPlayer: null,
         league: 'NBA',
-        market: null,
-        stat: null,
         period: 'full_game',
-        line: null,
-        overUnder: null,
-        side: null,
         eventDate: '2027-01-01',
-        optionExpiry: null,
-        optionStrike: null,
-        optionType: null,
         stake: 20,
         odds: 260,
         payout: 72,
-        toWin: null,
-        quantity: null,
-        price: null,
-        fee: null,
         time: null,
         status: 'open',
-        bonusBet: false,
         legs: [
           {
+            game: null,
             exactWording: 'San Antonio Spurs -7.5',
             teamsOrPlayer: ['San Antonio Spurs', 'Washington Wizards'],
             pickedTeamOrPlayer: 'San Antonio Spurs',
@@ -667,6 +629,7 @@ test('buildReviewCards inherits parent matchup context into SGP player-prop legs
             symbol: null,
           },
           {
+            game: null,
             exactWording: 'Trae Young 20+ Points',
             teamsOrPlayer: ['Trae Young'],
             pickedTeamOrPlayer: 'Trae Young',
@@ -681,7 +644,7 @@ test('buildReviewCards inherits parent matchup context into SGP player-prop legs
             symbol: null,
           },
         ],
-      },
+      }),
     ],
     { ownEvents: [], holdings: [], alpacaConfigured: true },
     { request: fakeKalshi, kalshiSearchUrl: '' },
@@ -731,7 +694,12 @@ test('matcher never returns a wrong game, side, team, player, stat, period, or u
         return Response.json({
           status: 'completed',
           output: [
-            { type: 'message', content: [{ type: 'output_text', text: JSON.stringify(aiPick) }] },
+            {
+              type: 'message',
+              content: [
+                { type: 'output_text', text: JSON.stringify({ picks: [{ id: '0', ...aiPick }] }) },
+              ],
+            },
           ],
         });
       }
@@ -763,21 +731,6 @@ test('matcher never returns a wrong game, side, team, player, stat, period, or u
       openai: { apiKey: 'test', apiUrl: 'http://fake-ai.local/r', request },
     };
   };
-  const baseLeg = (x: any) => ({
-    exactWording: null,
-    teamsOrPlayer: [],
-    pickedTeamOrPlayer: null,
-    league: null,
-    market: null,
-    stat: null,
-    period: null,
-    line: null,
-    overUnder: null,
-    side: null,
-    eventDate: null,
-    symbol: null,
-    ...x,
-  });
 
   // A1 + A2: Commanders +3 with full team names, and two games of the Jaguars on different weeks.
   const nflGames = {
@@ -802,8 +755,8 @@ test('matcher never returns a wrong game, side, team, player, stat, period, or u
   };
   const teams = ['Washington Commanders', 'Jacksonville Jaguars'];
 
-  const a1 = await matchKalshiLeg(
-    baseLeg({
+  const a1 = await matchLeg(
+    leg({
       market: 'spread',
       league: 'NFL',
       teamsOrPlayer: teams,
@@ -818,8 +771,8 @@ test('matcher never returns a wrong game, side, team, player, stat, period, or u
   assert.equal(a1.outcome, 'no');
   assert.equal(a1.tie?.ticker, 'KXNFLSPREAD-27JAN10WASJAC-JAC4');
 
-  const a2a = await matchKalshiLeg(
-    baseLeg({
+  const a2a = await matchLeg(
+    leg({
       market: 'spread',
       league: 'NFL',
       teamsOrPlayer: teams,
@@ -836,8 +789,8 @@ test('matcher never returns a wrong game, side, team, player, stat, period, or u
     'KXNFLTOTAL-27JAN10WASJAC': [mkMkt('KXNFLTOTAL-27JAN10WASJAC', '45', 'Over 44.5 points', 44.5)],
     'KXNFLTOTAL-27JAN17JACBUF': [mkMkt('KXNFLTOTAL-27JAN17JACBUF', '48', 'Over 47.5 points', 47.5)],
   };
-  const a2b = await matchKalshiLeg(
-    baseLeg({
+  const a2b = await matchLeg(
+    leg({
       market: 'total',
       league: 'NFL',
       teamsOrPlayer: teams,
@@ -850,8 +803,8 @@ test('matcher never returns a wrong game, side, team, player, stat, period, or u
   assert.equal(a2b.matchQuality, 'closest');
   assert.equal(a2b.ticker, 'KXNFLTOTAL-27JAN10WASJAC-45');
 
-  const a2c = await matchKalshiLeg(
-    baseLeg({
+  const a2c = await matchLeg(
+    leg({
       market: 'total',
       league: 'NFL',
       teamsOrPlayer: teams,
@@ -880,8 +833,8 @@ test('matcher never returns a wrong game, side, team, player, stat, period, or u
       ...sp('KXNBASPREAD-27JAN08LALSAC', 'SAC', 'Sacramento', [4.5]),
     ],
   };
-  const a3a = await matchKalshiLeg(
-    baseLeg({
+  const a3a = await matchLeg(
+    leg({
       market: 'spread',
       league: 'NBA',
       teamsOrPlayer: ['LA Clippers', 'Los Angeles Lakers'],
@@ -893,8 +846,8 @@ test('matcher never returns a wrong game, side, team, player, stat, period, or u
   );
   assert.equal(a3a.ticker, 'KXNBASPREAD-27JAN07LACLAL-LAC4');
 
-  const a3b = await matchKalshiLeg(
-    baseLeg({
+  const a3b = await matchLeg(
+    leg({
       market: 'spread',
       league: 'NBA',
       teamsOrPlayer: ['Los Angeles Lakers', 'Sacramento Kings'],
@@ -929,8 +882,8 @@ test('matcher never returns a wrong game, side, team, player, stat, period, or u
         basketball_player: name,
       },
     );
-  const a4a = await matchKalshiLeg(
-    baseLeg({
+  const a4a = await matchLeg(
+    leg({
       market: 'player_stat',
       stat: 'points',
       league: 'NBA',
@@ -953,8 +906,8 @@ test('matcher never returns a wrong game, side, team, player, stat, period, or u
     'KXNBAPTS-27JAN02UTAOKC': [mkProp('PTS', 'SGA', 'Shai Gilgeous-Alexander', 29.5)],
     'KXNBA3PT-27JAN02UTAOKC': [mkProp('3PT', 'SGA', 'Shai Gilgeous-Alexander', 1.5)],
   };
-  const a4b = await matchKalshiLeg(
-    baseLeg({
+  const a4b = await matchLeg(
+    leg({
       market: 'player_stat',
       stat: 'Points + Rebounds',
       league: 'NBA',
@@ -968,8 +921,8 @@ test('matcher never returns a wrong game, side, team, player, stat, period, or u
   );
   assert.equal(a4b.matchQuality, 'none');
 
-  const a4c = await matchKalshiLeg(
-    baseLeg({
+  const a4c = await matchLeg(
+    leg({
       market: 'player_stat',
       stat: '3-Pointers Made',
       league: 'NBA',
@@ -984,8 +937,8 @@ test('matcher never returns a wrong game, side, team, player, stat, period, or u
   assert.equal(a4c.ticker, 'KXNBA3PT-27JAN02UTAOKC-SGA2');
   assert.equal(a4c.matchQuality, 'closest');
 
-  const a4d = await matchKalshiLeg(
-    baseLeg({
+  const a4d = await matchLeg(
+    leg({
       market: 'player_stat',
       stat: 'Steals',
       league: 'NBA',
@@ -1000,8 +953,8 @@ test('matcher never returns a wrong game, side, team, player, stat, period, or u
   assert.equal(a4d.matchQuality, 'none');
 
   // A5: Period isolation (1H team total, NHL 2P, milestone 1HTOTAL vs full-game TOTAL).
-  const a5a = await matchKalshiLeg(
-    baseLeg({
+  const a5a = await matchLeg(
+    leg({
       market: 'team_total',
       period: '1H',
       league: 'NFL',
@@ -1026,8 +979,8 @@ test('matcher never returns a wrong game, side, team, player, stat, period, or u
       string,
     ][],
   };
-  const a5b = await matchKalshiLeg(
-    baseLeg({
+  const a5b = await matchLeg(
+    leg({
       market: 'total',
       period: '2P',
       league: 'NHL',
@@ -1052,8 +1005,8 @@ test('matcher never returns a wrong game, side, team, player, stat, period, or u
       related_event_tickers: ['KXEPL1HTOTAL-27JAN05ARSCHE', 'KXEPLTOTAL-27JAN05ARSCHE'],
     },
   ];
-  const a5c = await matchKalshiLeg(
-    baseLeg({
+  const a5c = await matchLeg(
+    leg({
       market: 'total',
       league: 'La Liga',
       teamsOrPlayer: ['Arsenal', 'Chelsea'],
@@ -1074,8 +1027,8 @@ test('matcher never returns a wrong game, side, team, player, stat, period, or u
   assert.equal(a5c.ticker, 'KXEPLTOTAL-27JAN05ARSCHE-2');
 
   // A6: AI picking wrong side for a 1Q -0.5 bet is rejected in code (never exact).
-  const a6 = await matchKalshiLeg(
-    baseLeg({
+  const a6 = await matchLeg(
+    leg({
       market: 'period',
       period: '1Q',
       league: 'NFL',
@@ -1112,38 +1065,7 @@ test('matcher never returns a wrong game, side, team, player, stat, period, or u
 
 test('buildReviewCards enforces cash-out full sizing, odds-vs-payout check, sell caps, ETF cross-match, and unguessed fields', async () => {
   clearKalshiSearchCache();
-  const baseTrade = (over: Partial<ExtractedTrade>): ExtractedTrade => ({
-    app: 'DraftKings',
-    action: 'buy',
-    type: 'sports_bet',
-    symbol: null,
-    exactWording: null,
-    teamsOrPlayer: [],
-    pickedTeamOrPlayer: null,
-    league: null,
-    market: null,
-    stat: null,
-    period: null,
-    line: null,
-    overUnder: null,
-    side: null,
-    eventDate: null,
-    optionExpiry: null,
-    optionStrike: null,
-    optionType: null,
-    stake: null,
-    odds: null,
-    payout: null,
-    toWin: null,
-    quantity: null,
-    price: null,
-    fee: null,
-    time: '2027-01-01T12:00:00Z',
-    status: 'open',
-    bonusBet: false,
-    legs: [],
-    ...over,
-  });
+  const baseTrade = trade;
   const fakeKalshi = (async (url: any) => {
     const u = String(url);
     if (u.includes('series_ticker=KXNFLGAME'))
@@ -1264,7 +1186,7 @@ test('buildReviewCards enforces cash-out full sizing, odds-vs-payout check, sell
   assert.equal(cards[2].selected, false);
   assert.equal(cards[2].instrument?.id, 'etf:alpaca:SPY');
   assert.equal(cards[2].maxSellQuantity, '5');
-  assert.ok(cards[2].warnings.some((w) => /You only hold 5/.test(w)));
+  assert.match(sellProblem(cards[2])!, /You only hold 5/);
 
   assert.equal(cards[3].selected, false);
   assert.equal(cards[3].platform, '');
@@ -1283,70 +1205,6 @@ test('buildReviewCards enforces cash-out full sizing, odds-vs-payout check, sell
   assert.equal(zonedT.executedAt, '2026-01-02T00:05:00.000Z');
   assert.equal(zonedT.executedLocal, null);
 });
-
-const mkMkt = (ev: string, t: string, title: string, f: number | null, custom: any = null) => ({
-  ticker: `${ev}-${t}`,
-  event_ticker: ev,
-  title,
-  yes_sub_title: title,
-  status: 'active',
-  result: '',
-  strike_type: f === null ? 'structured' : 'greater',
-  floor_strike: f,
-  custom_strike: custom,
-  yes_bid_dollars: '0.50',
-  yes_ask_dollars: '0.50',
-  no_bid_dollars: '0.50',
-  no_ask_dollars: '0.50',
-});
-
-const baseLeg = (x: any) => ({
-  exactWording: null,
-  teamsOrPlayer: [],
-  pickedTeamOrPlayer: null,
-  league: null,
-  market: null,
-  stat: null,
-  period: null,
-  line: null,
-  overUnder: null,
-  side: null,
-  eventDate: null,
-  symbol: null,
-  ...x,
-});
-
-const mkAiWorld = (games: any, events: any, ai: any) => {
-  clearKalshiSearchCache();
-  const request = (async (u: any) => {
-    const url = new URL(String(u));
-    if (url.hostname === 'ai.local')
-      return Response.json({
-        status: 'completed',
-        output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(ai) }] }],
-      });
-    const s = url.searchParams.get('series_ticker');
-    if (url.pathname.endsWith('/events') && s) {
-      const list = (games[s] ?? []).map((g: any) =>
-        Array.isArray(g) ? { event_ticker: g[0], title: g[1], sub_title: g[2] ?? '' } : g,
-      );
-      return Response.json({ events: list });
-    }
-    const id = decodeURIComponent(url.pathname.split('/').pop()!);
-    if (events[id])
-      return Response.json({
-        event: { title: id, series_ticker: id.split('-')[0] },
-        markets: events[id],
-      });
-    return new Response('{}', { status: 404 });
-  }) as typeof fetch;
-  return {
-    kalshiApiUrl: 'http://k/v2',
-    kalshiSearchUrl: '',
-    request,
-    openai: { apiKey: 'x', apiUrl: 'http://ai.local/r', request },
-  };
-};
 
 test('college whole-school matching, cursor pagination, league isolation, strict stat allowlist, AI side/year checks, undated ambiguity, and signed duplicates', async () => {
   // Blocking 1 + Minor 11: college whole-school comparison & dot normalization
@@ -1421,8 +1279,8 @@ test('college whole-school matching, cursor pagination, league isolation, strict
       });
     return new Response('{}', { status: 404 });
   }) as typeof fetch;
-  const paged = await matchKalshiLeg(
-    baseLeg({
+  const paged = await matchLeg(
+    leg({
       league: 'NCAAMB',
       market: 'winner',
       teamsOrPlayer: ['Utah'],
@@ -1451,8 +1309,8 @@ test('college whole-school matching, cursor pagination, league isolation, strict
       });
     return Response.json({ milestones: [] });
   }) as typeof fetch;
-  const pwhl = await matchKalshiLeg(
-    baseLeg({
+  const pwhl = await matchLeg(
+    leg({
       league: 'PWHL',
       market: 'winner',
       teamsOrPlayer: ['Boston', 'Toronto'],
@@ -1473,8 +1331,8 @@ test('college whole-school matching, cursor pagination, league isolation, strict
       },
     ],
   };
-  const b4a = await matchKalshiLeg(
-    baseLeg({
+  const b4a = await matchLeg(
+    leg({
       market: 'period',
       period: '1H',
       league: 'NFL',
@@ -1493,10 +1351,12 @@ test('college whole-school matching, cursor pagination, league isolation, strict
       { ticker: 'KXNFL1HTOTAL-27JAN10WASJAC-24', outcome: 'yes', reason: '' },
     ),
   );
-  assert.equal(b4a.matchQuality, 'none');
+  // Code finds the NO side itself; the AI's YES is never asked for.
+  assert.equal(b4a.matchQuality, 'exact');
+  assert.equal(b4a.outcome, 'no');
 
-  const b4b = await matchKalshiLeg(
-    baseLeg({
+  const b4b = await matchLeg(
+    leg({
       market: 'future',
       league: 'NFL',
       pickedTeamOrPlayer: 'Kansas City Chiefs',
@@ -1510,8 +1370,8 @@ test('college whole-school matching, cursor pagination, league isolation, strict
   );
   assert.equal(b4b.matchQuality, 'none');
 
-  const b4c = await matchKalshiLeg(
-    baseLeg({
+  const b4c = await matchLeg(
+    leg({
       market: 'future',
       league: 'NFL',
       side: 'no',
@@ -1526,8 +1386,8 @@ test('college whole-school matching, cursor pagination, league isolation, strict
   );
   assert.equal(b4c.matchQuality, 'none');
 
-  const b4d = await matchKalshiLeg(
-    baseLeg({
+  const b4d = await matchLeg(
+    leg({
       market: null,
       league: 'NFL',
       teamsOrPlayer: ['Washington Commanders', 'Jacksonville Jaguars'],
@@ -1554,8 +1414,8 @@ test('college whole-school matching, cursor pagination, league isolation, strict
       { event_ticker: 'KXNBAGAME-27JAN04UTAOKC', title: 'Utah vs Oklahoma City', sub_title: '' },
     ],
   };
-  const b5 = await matchKalshiLeg(
-    baseLeg({
+  const b5 = await matchLeg(
+    leg({
       market: 'spread',
       league: 'NBA',
       teamsOrPlayer: ['Utah Jazz', 'Oklahoma City Thunder'],
@@ -1613,29 +1473,20 @@ test('college whole-school matching, cursor pagination, league isolation, strict
   };
   const sellCards = await buildReviewCards(
     [
-      {
-        ...baseLeg({}),
+      trade({
+        ...leg({}),
         app: 'Robinhood',
         action: 'sell',
         type: 'stock',
         symbol: 'AAPL',
-        optionExpiry: null,
-        optionStrike: null,
-        optionType: null,
-        stake: null,
-        odds: null,
-        payout: null,
-        toWin: null,
         quantity: 5,
         price: 200,
         fee: 0,
         time: '2027-01-01T12:00:00Z',
         status: 'open',
-        bonusBet: false,
-        legs: [],
-      },
-      {
-        ...baseLeg({
+      }),
+      trade({
+        ...leg({
           market: 'spread',
           league: 'NFL',
           teamsOrPlayer: ['Washington Commanders', 'Jacksonville Jaguars'],
@@ -1646,21 +1497,13 @@ test('college whole-school matching, cursor pagination, league isolation, strict
         app: 'DraftKings',
         action: null,
         type: 'sports_bet',
-        optionExpiry: null,
-        optionStrike: null,
-        optionType: null,
         stake: 50,
         odds: -110,
         payout: 70,
-        toWin: null,
-        quantity: null,
-        price: null,
         fee: 0,
         time: '2027-01-01T12:00:00Z',
         status: 'cashed_out',
-        bonusBet: false,
-        legs: [],
-      },
+      }),
     ],
     {
       ownEvents: [buyEvt],
@@ -1692,8 +1535,8 @@ test('college whole-school matching, cursor pagination, league isolation, strict
   // Two matching whole-line holdings on the same legs warn & untick!
   const dupTicketHoldings = await buildReviewCards(
     [
-      {
-        ...baseLeg({
+      trade({
+        ...leg({
           market: 'spread',
           league: 'NFL',
           teamsOrPlayer: ['Washington Commanders', 'Jacksonville Jaguars'],
@@ -1704,21 +1547,13 @@ test('college whole-school matching, cursor pagination, league isolation, strict
         app: 'DraftKings',
         action: null,
         type: 'sports_bet',
-        optionExpiry: null,
-        optionStrike: null,
-        optionType: null,
         stake: 50,
         odds: -110,
         payout: 70,
-        toWin: null,
-        quantity: null,
-        price: null,
         fee: 0,
         time: '2027-01-01T12:00:00Z',
         status: 'cashed_out',
-        bonusBet: false,
-        legs: [],
-      },
+      }),
     ],
     {
       ownEvents: [],
@@ -1798,7 +1633,7 @@ test('Kalshi/Robinhood slips with YES/NO side map directly to the named contract
         football_team: 'Jacksonville',
       }),
     ],
-    [pts]: [mkMkt(pts, 'ATLTRAE-20', 'Trae Young: 20+ points', 20, { player: 'Trae Young' })],
+    [pts]: [mkMkt(pts, 'ATLTRAE-20', 'Trae Young: 20+ points', 19.5, { player: 'Trae Young' })],
   };
   const deps = mkAiWorld(ng, evs, null);
   const base = {
@@ -1807,8 +1642,8 @@ test('Kalshi/Robinhood slips with YES/NO side map directly to the named contract
     eventDate: '2027-01-10',
   };
 
-  const totalNo = await matchKalshiLeg(
-    baseLeg({
+  const totalNo = await matchLeg(
+    leg({
       ...base,
       market: 'total',
       line: 44.5,
@@ -1822,8 +1657,8 @@ test('Kalshi/Robinhood slips with YES/NO side map directly to the named contract
   assert.equal(totalNo.ticker, `${TT}-45`);
   assert.equal(totalNo.outcome, 'no');
 
-  const spreadNoNeg = await matchKalshiLeg(
-    baseLeg({
+  const spreadNoNeg = await matchLeg(
+    leg({
       ...base,
       market: 'spread',
       pickedTeamOrPlayer: 'Jacksonville',
@@ -1837,8 +1672,8 @@ test('Kalshi/Robinhood slips with YES/NO side map directly to the named contract
   assert.equal(spreadNoNeg.ticker, `${WJ}-JAC8`);
   assert.equal(spreadNoNeg.outcome, 'no');
 
-  const spreadYesPos = await matchKalshiLeg(
-    baseLeg({
+  const spreadYesPos = await matchLeg(
+    leg({
       ...base,
       market: 'spread',
       pickedTeamOrPlayer: 'Jacksonville',
@@ -1852,8 +1687,8 @@ test('Kalshi/Robinhood slips with YES/NO side map directly to the named contract
   assert.equal(spreadYesPos.ticker, `${WJ}-JAC8`);
   assert.equal(spreadYesPos.outcome, 'yes');
 
-  const spreadNoPos = await matchKalshiLeg(
-    baseLeg({
+  const spreadNoPos = await matchLeg(
+    leg({
       ...base,
       market: 'spread',
       pickedTeamOrPlayer: 'Jacksonville',
@@ -1867,8 +1702,8 @@ test('Kalshi/Robinhood slips with YES/NO side map directly to the named contract
   assert.equal(spreadNoPos.ticker, `${WJ}-JAC8`);
   assert.equal(spreadNoPos.outcome, 'no');
 
-  const teamTotNo = await matchKalshiLeg(
-    baseLeg({
+  const teamTotNo = await matchLeg(
+    leg({
       ...base,
       market: 'team_total',
       pickedTeamOrPlayer: 'Jacksonville',
@@ -1883,8 +1718,8 @@ test('Kalshi/Robinhood slips with YES/NO side map directly to the named contract
   assert.equal(teamTotNo.ticker, `${teamTot}-JAC25`);
   assert.equal(teamTotNo.outcome, 'no');
 
-  const propNo = await matchKalshiLeg(
-    baseLeg({
+  const propNo = await matchLeg(
+    leg({
       league: 'NBA',
       teamsOrPlayer: ['Atlanta', 'New York', 'Trae Young'],
       pickedTeamOrPlayer: 'Trae Young',
@@ -1920,8 +1755,8 @@ test('futures AI picks reject wrong month, shorthand number mismatch, and missin
   };
 
   // Wrong month -> rejected (none).
-  const wrongMonth = await matchKalshiLeg(
-    baseLeg({
+  const wrongMonth = await matchLeg(
+    leg({
       market: 'economics',
       side: 'yes',
       pickedTeamOrPlayer: 'Hike 25bps',
@@ -1932,8 +1767,8 @@ test('futures AI picks reject wrong month, shorthand number mismatch, and missin
   assert.equal(wrongMonth.matchQuality, 'none');
 
   // Right month, option, year -> 'check' (AI picks on futures/economics always require user confirmation).
-  const rightMonth = await matchKalshiLeg(
-    baseLeg({
+  const rightMonth = await matchLeg(
+    leg({
       market: 'economics',
       side: 'yes',
       pickedTeamOrPlayer: 'Hike 25bps',
@@ -1945,8 +1780,8 @@ test('futures AI picks reject wrong month, shorthand number mismatch, and missin
   assert.equal(rightMonth.ticker, 'KXFEDDECISION-27JAN-H25');
 
   // Same event, neighbouring option ("Hike 25bps" vs AI picking "Hike >25bps") -> never exact!
-  const fedNeighbor = await matchKalshiLeg(
-    baseLeg({
+  const fedNeighbor = await matchLeg(
+    leg({
       market: 'economics',
       side: 'yes',
       pickedTeamOrPlayer: 'Hike 25bps',
@@ -1966,8 +1801,8 @@ test('futures AI picks reject wrong month, shorthand number mismatch, and missin
   assert.equal(fedNeighbor.matchQuality, 'check');
 
   // $100k shorthand vs 150000 -> never exact.
-  const btc = await matchKalshiLeg(
-    baseLeg({
+  const btc = await matchLeg(
+    leg({
       market: 'crypto_price',
       side: 'yes',
       exactWording: 'Bitcoin above $100k in 2027',
@@ -1986,8 +1821,8 @@ test('futures AI picks reject wrong month, shorthand number mismatch, and missin
   assert.equal(btc.matchQuality, 'check');
 
   // Missing year when both 2027 and 2028 Super Bowl events are open -> check (never exact).
-  const sb = await matchKalshiLeg(
-    baseLeg({
+  const sb = await matchLeg(
+    leg({
       market: 'future',
       league: 'NFL',
       pickedTeamOrPlayer: 'Kansas City Chiefs',
@@ -2048,8 +1883,8 @@ test('college and EPL moneylines match deterministically with real title and yes
   }) as typeof fetch;
   deps.openai = { ...deps.openai, request: deps.request };
 
-  const college = await matchKalshiLeg(
-    baseLeg({
+  const college = await matchLeg(
+    leg({
       league: 'NCAAMB',
       market: 'winner',
       teamsOrPlayer: ['Marist', 'Iona'],
@@ -2062,8 +1897,8 @@ test('college and EPL moneylines match deterministically with real title and yes
   assert.equal(college.ticker, 'KXNCAAMBGAME-27JAN02MRSTIONA-MRST');
   assert.equal(college.outcome, 'yes');
 
-  const epl = await matchKalshiLeg(
-    baseLeg({
+  const epl = await matchLeg(
+    leg({
       league: 'EPL',
       market: 'winner',
       teamsOrPlayer: ['Arsenal', 'Chelsea'],
@@ -2106,7 +1941,7 @@ test('failed or partial Kalshi responses are never cached and surface reachabili
     return Response.json({});
   }) as unknown as typeof fetch;
 
-  const leg = baseLeg({
+  const bet = leg({
     league: 'NFL',
     market: 'winner',
     teamsOrPlayer: ['Washington', 'Jacksonville'],
@@ -2117,71 +1952,29 @@ test('failed or partial Kalshi responses are never cached and surface reachabili
 
   // 1. Both attempts return 429 -> 0 candidates, card warns Kalshi could not be reached, NOT cached.
   const cardsFail = await buildReviewCards(
-    [
-      {
-        ...leg,
-        app: 'DraftKings',
-        action: 'buy',
-        type: 'sports_bet',
-        optionExpiry: null,
-        optionStrike: null,
-        optionType: null,
-        stake: 50,
-        odds: -110,
-        payout: 95.45,
-        toWin: null,
-        quantity: null,
-        price: null,
-        fee: 0,
-        time: '2027-01-01T12:00:00Z',
-        status: 'open',
-        bonusBet: false,
-        legs: [],
-      },
-    ],
+    [trade({ ...bet, stake: 50, odds: -110, payout: 95.45 })],
     { ownEvents: [], holdings: [], alpacaConfigured: true },
     deps,
   );
   assert.equal(cardsFail[0].matchQuality, 'none');
-  assert.ok(cardsFail[0].warnings.some((w) => /Could not reach Kalshi/.test(w)));
+  assert.ok(cardsFail[0].matchWarnings.some((w) => /Could not reach Kalshi/.test(w)));
 
   // 2. Kalshi recovers -> same bet immediately finds the contract (cache was not poisoned).
   failMode = 'ok';
-  const recovered = await findKalshiCandidates(leg, deps);
+  const recovered = await findKalshiCandidates(bet, deps);
   assert.equal(recovered.length, 1);
 
   // 3. Failed page 2 -> partial list is not cached and never returns exact.
   clearKalshiSearchCache();
   failMode = 'page2fail';
   const partialCards = await buildReviewCards(
-    [
-      {
-        ...leg,
-        app: 'DraftKings',
-        action: 'buy',
-        type: 'sports_bet',
-        optionExpiry: null,
-        optionStrike: null,
-        optionType: null,
-        stake: 50,
-        odds: -110,
-        payout: 95.45,
-        toWin: null,
-        quantity: null,
-        price: null,
-        fee: 0,
-        time: '2027-01-01T12:00:00Z',
-        status: 'open',
-        bonusBet: false,
-        legs: [],
-      },
-    ],
+    [trade({ ...bet, stake: 50, odds: -110, payout: 95.45 })],
     { ownEvents: [], holdings: [], alpacaConfigured: true },
     deps,
   );
   assert.equal(partialCards[0].matchQuality, 'check');
   assert.equal(partialCards[0].selected, false);
-  assert.ok(partialCards[0].warnings.some((w) => /partial game list/.test(w)));
+  assert.ok(partialCards[0].matchWarnings.some((w) => /partial game list/.test(w)));
 });
 
 test('neighbor-day date requires both teams for exact; one team downgrades to check with dates', async () => {
@@ -2198,8 +1991,8 @@ test('neighbor-day date requires both teams for exact; one team downgrades to ch
   );
   const oneTeamCards = await buildReviewCards(
     [
-      {
-        ...baseLeg({
+      trade({
+        ...leg({
           market: 'spread',
           league: 'NBA',
           teamsOrPlayer: ['Los Angeles Lakers'],
@@ -2210,21 +2003,13 @@ test('neighbor-day date requires both teams for exact; one team downgrades to ch
         app: 'DraftKings',
         action: 'buy',
         type: 'sports_bet',
-        optionExpiry: null,
-        optionStrike: null,
-        optionType: null,
         stake: 50,
         odds: -110,
         payout: 95.45,
-        toWin: null,
-        quantity: null,
-        price: null,
         fee: 0,
         time: '2027-01-02T12:00:00Z',
         status: 'open',
-        bonusBet: false,
-        legs: [],
-      },
+      }),
     ],
     { ownEvents: [], holdings: [], alpacaConfigured: true },
     deps,
@@ -2232,12 +2017,12 @@ test('neighbor-day date requires both teams for exact; one team downgrades to ch
   assert.equal(oneTeamCards[0].matchQuality, 'check');
   assert.equal(oneTeamCards[0].selected, false);
   assert.ok(
-    oneTeamCards[0].warnings.some((w) => w.includes('2027-01-02') && w.includes('2027-01-03')),
+    oneTeamCards[0].matchWarnings.some((w) => w.includes('2027-01-02') && w.includes('2027-01-03')),
   );
 
   // With both teams present on a UTC neighbor-day game, exact still holds.
-  const twoTeams = await matchKalshiLeg(
-    baseLeg({
+  const twoTeams = await matchLeg(
+    leg({
       market: 'spread',
       league: 'NBA',
       teamsOrPlayer: ['Los Angeles Lakers', 'Phoenix Suns'],
@@ -2299,7 +2084,7 @@ test('side + wording decision table covers total, team_total, player_stat, sprea
 
   // Every row of the decision table for total, team_total, player_stat, and spread:
   // 1) over + yes -> YES; over + no -> NO
-  for (const [label, leg, wantTicker] of [
+  for (const [label, bet, wantTicker] of [
     [
       'total over',
       {
@@ -2337,16 +2122,16 @@ test('side + wording decision table covers total, team_total, player_stat, sprea
       `${RY}-X60`,
     ],
   ] as const) {
-    const yesRes = await matchKalshiLeg(baseLeg({ ...leg, side: 'yes' }), deps);
+    const yesRes = await matchLeg({ ...bet, side: 'yes' }, deps);
     assert.equal(yesRes.matchQuality, 'exact', `${label} yes`);
     assert.equal(`${yesRes.ticker}:${yesRes.outcome}`, `${wantTicker}:yes`);
-    const noRes = await matchKalshiLeg(baseLeg({ ...leg, side: 'no' }), deps);
+    const noRes = await matchLeg({ ...bet, side: 'no' }, deps);
     assert.equal(noRes.matchQuality, 'exact', `${label} no`);
     assert.equal(`${noRes.ticker}:${noRes.outcome}`, `${wantTicker}:no`);
   }
 
   // 2) under + yes -> NO; under + no -> 'check'
-  for (const [label, leg, wantTicker] of [
+  for (const [label, bet, wantTicker] of [
     [
       'total under',
       { ...b, market: 'total', line: 44.5, overUnder: 'under', exactWording: 'Under 44.5 points' },
@@ -2378,16 +2163,16 @@ test('side + wording decision table covers total, team_total, player_stat, sprea
       `${RY}-X60`,
     ],
   ] as const) {
-    const yesRes = await matchKalshiLeg(baseLeg({ ...leg, side: 'yes' }), deps);
+    const yesRes = await matchLeg({ ...bet, side: 'yes' }, deps);
     assert.equal(yesRes.matchQuality, 'exact', `${label} yes`);
     assert.equal(`${yesRes.ticker}:${yesRes.outcome}`, `${wantTicker}:no`);
-    const noRes = await matchKalshiLeg(baseLeg({ ...leg, side: 'no' }), deps);
+    const noRes = await matchLeg({ ...bet, side: 'no' }, deps);
     assert.equal(noRes.matchQuality, 'check', `${label} no must be check`);
   }
 
   // 3) spread with "wins by" -> named team, outcome = side, sign ignored
-  const spWinsByNo = await matchKalshiLeg(
-    baseLeg({
+  const spWinsByNo = await matchLeg(
+    leg({
       ...b,
       market: 'spread',
       pickedTeamOrPlayer: 'Jacksonville',
@@ -2401,8 +2186,8 @@ test('side + wording decision table covers total, team_total, player_stat, sprea
   assert.equal(`${spWinsByNo.ticker}:${spWinsByNo.outcome}`, `${WJ}-JAC4:no`);
 
   // 4) spread with +N or -N, no "wins by": side yes -> sportsbook rules; side no -> 'check'
-  const spPlusYes = await matchKalshiLeg(
-    baseLeg({
+  const spPlusYes = await matchLeg(
+    leg({
       ...b,
       market: 'spread',
       pickedTeamOrPlayer: 'Jaguars',
@@ -2415,8 +2200,8 @@ test('side + wording decision table covers total, team_total, player_stat, sprea
   assert.equal(spPlusYes.matchQuality, 'exact');
   assert.equal(`${spPlusYes.ticker}:${spPlusYes.outcome}`, `${WJ}-WAS4:no`);
 
-  const spMinusYes = await matchKalshiLeg(
-    baseLeg({
+  const spMinusYes = await matchLeg(
+    leg({
       ...b,
       market: 'spread',
       pickedTeamOrPlayer: 'Jaguars',
@@ -2429,8 +2214,8 @@ test('side + wording decision table covers total, team_total, player_stat, sprea
   assert.equal(spMinusYes.matchQuality, 'exact');
   assert.equal(`${spMinusYes.ticker}:${spMinusYes.outcome}`, `${WJ}-JAC4:yes`);
 
-  const spPlusNo = await matchKalshiLeg(
-    baseLeg({
+  const spPlusNo = await matchLeg(
+    leg({
       ...b,
       market: 'spread',
       pickedTeamOrPlayer: 'Jaguars',
@@ -2442,8 +2227,8 @@ test('side + wording decision table covers total, team_total, player_stat, sprea
   );
   assert.equal(spPlusNo.matchQuality, 'check');
 
-  const spMinusNo = await matchKalshiLeg(
-    baseLeg({
+  const spMinusNo = await matchLeg(
+    leg({
       ...b,
       market: 'spread',
       pickedTeamOrPlayer: 'Jaguars',
@@ -2456,8 +2241,8 @@ test('side + wording decision table covers total, team_total, player_stat, sprea
   assert.equal(spMinusNo.matchQuality, 'check');
 
   // 5) Anything else with a side and a line -> 'check'
-  const unclearTotal = await matchKalshiLeg(
-    baseLeg({
+  const unclearTotal = await matchLeg(
+    leg({
       ...b,
       market: 'total',
       line: 44.5,
@@ -2469,8 +2254,8 @@ test('side + wording decision table covers total, team_total, player_stat, sprea
   );
   assert.equal(unclearTotal.matchQuality, 'check');
 
-  const unclearSpread = await matchKalshiLeg(
-    baseLeg({
+  const unclearSpread = await matchLeg(
+    leg({
       ...b,
       market: 'spread',
       pickedTeamOrPlayer: 'Jaguars',
@@ -2485,8 +2270,8 @@ test('side + wording decision table covers total, team_total, player_stat, sprea
   // 6) Sportsbook trades strip side in buildReviewCards; Kalshi parlays keep side per leg.
   const dkCards = await buildReviewCards(
     [
-      {
-        ...baseLeg({
+      trade({
+        ...leg({
           ...b,
           market: 'spread',
           pickedTeamOrPlayer: 'Jaguars',
@@ -2497,41 +2282,26 @@ test('side + wording decision table covers total, team_total, player_stat, sprea
         app: 'DraftKings',
         action: 'buy',
         type: 'sports_bet',
-        optionExpiry: null,
-        optionStrike: null,
-        optionType: null,
         stake: 50,
         odds: -110,
         payout: 95.45,
-        toWin: null,
-        quantity: null,
-        price: null,
         fee: 0,
         time: '2027-01-01T12:00:00Z',
         status: 'open',
-        bonusBet: false,
-        legs: [],
-      },
-      {
-        ...baseLeg({}),
+      }),
+      trade({
+        ...leg({}),
         app: 'Kalshi',
         action: 'buy',
         type: 'parlay',
-        optionExpiry: null,
-        optionStrike: null,
-        optionType: null,
         stake: 50,
-        odds: null,
-        payout: null,
-        toWin: null,
         quantity: 100,
         price: 0.5,
         fee: 0,
         time: '2027-01-01T12:00:00Z',
         status: 'open',
-        bonusBet: false,
         legs: [
-          baseLeg({
+          leg({
             ...b,
             market: 'total',
             line: 44.5,
@@ -2539,7 +2309,7 @@ test('side + wording decision table covers total, team_total, player_stat, sprea
             side: 'no',
             exactWording: 'Over 44.5 points scored?',
           }),
-          baseLeg({
+          leg({
             ...b,
             market: 'spread',
             pickedTeamOrPlayer: 'Jacksonville',
@@ -2548,7 +2318,7 @@ test('side + wording decision table covers total, team_total, player_stat, sprea
             exactWording: 'Jacksonville wins by over 3.5 points?',
           }),
         ],
-      },
+      }),
     ],
     { ownEvents: [], holdings: [], alpacaConfigured: true },
     deps,
@@ -2559,8 +2329,8 @@ test('side + wording decision table covers total, team_total, player_stat, sprea
   assert.equal(`${dkCards[1].legs[1].ticker}:${dkCards[1].legs[1].outcome}`, `${WJ}-JAC4:no`);
 
   // 7) Ambiguous 'closest' leg becomes 'check' (Minor 3).
-  const ambigClosest = await matchKalshiLeg(
-    baseLeg({
+  const ambigClosest = await matchLeg(
+    leg({
       league: 'NBA',
       market: 'spread',
       teamsOrPlayer: ['Los Angeles Lakers'],
@@ -2598,8 +2368,8 @@ test('side + wording decision table covers total, team_total, player_stat, sprea
   const t0 = Date.now();
   const [hungCard] = await buildReviewCards(
     [
-      {
-        ...baseLeg({
+      trade({
+        ...leg({
           league: 'NFL',
           market: 'winner',
           teamsOrPlayer: ['Washington', 'Jacksonville'],
@@ -2609,21 +2379,13 @@ test('side + wording decision table covers total, team_total, player_stat, sprea
         app: 'DraftKings',
         action: 'buy',
         type: 'sports_bet',
-        optionExpiry: null,
-        optionStrike: null,
-        optionType: null,
         stake: 10,
         odds: 100,
         payout: 20,
-        toWin: null,
-        quantity: null,
-        price: null,
         fee: 0,
         time: '2027-01-01T12:00:00Z',
         status: 'open',
-        bonusBet: false,
-        legs: [],
-      },
+      }),
     ],
     { ownEvents: [], holdings: [], alpacaConfigured: true },
     {
@@ -2635,5 +2397,5 @@ test('side + wording decision table covers total, team_total, player_stat, sprea
   );
   const elapsed = Date.now() - t0;
   assert.ok(elapsed < 1500, `Expected deadline abort < 1500ms, got ${elapsed}ms`);
-  assert.ok(hungCard.warnings.some((w) => /Could not reach Kalshi/.test(w)));
+  assert.ok(hungCard.matchWarnings.some((w) => /Could not reach Kalshi/.test(w)));
 });

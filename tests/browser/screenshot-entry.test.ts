@@ -21,6 +21,32 @@ const TINY_PNG = Buffer.from(
   'base64',
 );
 
+/** What the server sends for a sportsbook bet when nothing is special. */
+const blankCard = {
+  action: 'buy',
+  kind: 'prediction',
+  platform: 'DraftKings',
+  sportsbook: true,
+  eventSummary: null,
+  matchQuality: 'exact',
+  closestNote: null,
+  fee: '0',
+  leverage: '',
+  executedLocal: null,
+  maxSellQuantity: null,
+  livePrice: null,
+  liveSource: null,
+  status: 'open',
+  bonusBet: false,
+  alreadyDecided: false,
+  warnings: [],
+  matchWarnings: [],
+  missingFields: [],
+  legs: [],
+  alternatives: [],
+  prefill: {},
+};
+
 describe('screenshot entry UI', () => {
   let server: ReturnType<typeof createServer>;
   let browser: Browser;
@@ -151,9 +177,9 @@ describe('screenshot entry UI', () => {
             quota: { dailyLimit: 20, used: 3, remaining: 17 },
             trades: [
               {
+                ...blankCard,
                 id: 'card-0',
                 selected: true,
-                action: 'buy',
                 kind: 'prediction',
                 platform: 'DraftKings',
                 bet: 'Jaguars -6.5',
@@ -171,18 +197,12 @@ describe('screenshot entry UI', () => {
                 },
                 quantity: '95.45',
                 price: '0.523834468308',
-                fee: '0',
                 stake: '50',
                 payout: '95.45',
                 odds: '-110',
                 executedAt: new Date().toISOString(),
                 livePrice: '0.51',
                 liveSource: 'Kalshi',
-                status: 'open',
-                bonusBet: false,
-                alreadyDecided: false,
-                warnings: [],
-                missingFields: [],
                 legs: [],
                 alternatives: [
                   {
@@ -203,31 +223,25 @@ describe('screenshot entry UI', () => {
                 },
               },
               {
+                ...blankCard,
                 id: 'card-1',
                 selected: false,
-                action: 'buy',
                 kind: 'prediction',
                 platform: 'FanDuel',
                 bet: 'Chiefs ML',
                 matchQuality: 'exact',
-                closestNote: null,
                 instrument: null,
                 quantity: '50',
                 price: '0.5',
-                fee: '0',
                 stake: '25',
                 payout: '50',
                 odds: '+100',
                 executedAt: new Date().toISOString(),
-                livePrice: null,
-                liveSource: null,
                 status: 'won',
-                bonusBet: false,
                 alreadyDecided: true,
                 warnings: [
                   'This bet is already won. Decided bets cannot be added from a screenshot.',
                 ],
-                missingFields: [],
                 legs: [],
                 alternatives: [],
                 prefill: {
@@ -328,15 +342,14 @@ describe('screenshot entry UI', () => {
             trades: [
               // C11 & C12: whole-number line with real contract + tie names, and a fee
               {
+                ...blankCard,
                 id: 'card-whole',
                 selected: true,
-                action: 'buy',
                 kind: 'prediction',
                 platform: 'DraftKings',
                 bet: 'Jaguars -3',
                 eventSummary: 'Washington vs Jacksonville · 2027-01-10',
                 matchQuality: 'exact',
-                closestNote: null,
                 instrument: {
                   id: 'kalshi:legs:abc',
                   label: 'Jaguars -3 · Jacksonville wins by over 3.5 points',
@@ -358,20 +371,12 @@ describe('screenshot entry UI', () => {
                 quantity: '96.15',
                 price: '0.52',
                 fee: '1.50',
-                leverage: '',
                 stake: '50',
                 payout: '96.15',
                 odds: '-108',
                 executedAt: new Date().toISOString(),
-                executedLocal: null,
-                maxSellQuantity: null,
                 livePrice: '0.53',
                 liveSource: 'Kalshi',
-                status: 'open',
-                bonusBet: false,
-                alreadyDecided: false,
-                warnings: [],
-                missingFields: [],
                 legs: [
                   {
                     bet: 'Jaguars -3',
@@ -413,31 +418,21 @@ describe('screenshot entry UI', () => {
               },
               // C14: 2-leg parlay with one unmatched leg
               {
+                ...blankCard,
                 id: 'card-parlay',
                 selected: false,
-                action: 'buy',
                 kind: 'prediction',
                 platform: 'DraftKings',
                 bet: '2-leg parlay',
                 matchQuality: 'none',
-                closestNote: null,
                 instrument: null,
                 quantity: '100',
                 price: '0.25',
-                fee: '0',
-                leverage: '',
                 stake: '25',
                 payout: '100',
                 odds: '+300',
                 executedAt: new Date().toISOString(),
-                executedLocal: null,
-                maxSellQuantity: null,
-                livePrice: null,
-                liveSource: null,
-                status: 'open',
-                bonusBet: false,
-                alreadyDecided: false,
-                warnings: [
+                matchWarnings: [
                   'One or more parlay legs had no matching Kalshi contract. Choose a contract for each leg.',
                 ],
                 missingFields: ['contract'],
@@ -491,6 +486,7 @@ describe('screenshot entry UI', () => {
               },
               // B9: Sell exceeding holding (blocked checkbox)
               {
+                ...blankCard,
                 id: 'card-oversell',
                 selected: false,
                 action: 'sell',
@@ -498,7 +494,6 @@ describe('screenshot entry UI', () => {
                 platform: 'Robinhood',
                 bet: null,
                 matchQuality: 'exact',
-                closestNote: null,
                 instrument: {
                   id: 'stock:alpaca:AAPL',
                   label: 'AAPL',
@@ -510,21 +505,13 @@ describe('screenshot entry UI', () => {
                 },
                 quantity: '10',
                 price: '200',
-                fee: '0',
-                leverage: '',
                 stake: '',
                 payout: '',
                 odds: '',
                 executedAt: new Date().toISOString(),
-                executedLocal: null,
                 maxSellQuantity: '5',
-                livePrice: null,
                 liveSource: 'Alpaca',
-                status: 'open',
-                bonusBet: false,
-                alreadyDecided: false,
-                warnings: ['You only hold 5 — reduce the quantity before posting.'],
-                missingFields: [],
+                sportsbook: false,
                 legs: [],
                 alternatives: [],
                 prefill: {
@@ -538,34 +525,25 @@ describe('screenshot entry UI', () => {
               },
               // Minor 9: Unmatched sell card -> choosing held contract recalculates maxSellQuantity and unblocks!
               {
+                ...blankCard,
                 id: 'card-unmatched-sell',
                 selected: false,
                 action: 'sell',
                 kind: 'prediction',
                 platform: 'DraftKings',
                 bet: 'Jaguars -4.5',
-                eventSummary: null,
                 matchQuality: 'none',
-                closestNote: null,
                 instrument: null,
                 quantity: '20',
                 price: '0.60',
-                fee: '0',
-                leverage: '',
                 stake: '',
                 payout: '',
                 odds: '',
                 executedAt: new Date().toISOString(),
-                executedLocal: null,
                 maxSellQuantity: '0',
-                livePrice: null,
-                liveSource: null,
-                status: 'open',
-                bonusBet: false,
-                alreadyDecided: false,
-                warnings: [
+                sportsbook: false,
+                matchWarnings: [
                   'No matching Kalshi contract found. Choose one below or enter by hand.',
-                  'No matching open holding found to sell.',
                 ],
                 missingFields: ['contract'],
                 legs: [],
@@ -654,6 +632,118 @@ describe('screenshot entry UI', () => {
     assert.equal(postedEvents[1].data.instrument.legs[1].ticker, 'KXNHLGAME-BOS');
     // Minor 9: Unblocked sell posted as negative quantity
     assert.equal(postedEvents[2].data.quantity, '-20');
+    await page.close();
+  });
+
+  test('edits stake and payout, ticks the card when the last gap is filled, and offers another try', async () => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const postedEvents: any[] = [];
+    let reads = 0;
+    const instrument = {
+      id: 'kalshi:KXNFLGAME-27JAN02WASJAC-JAC:yes',
+      label: 'Jacksonville wins',
+      kind: 'prediction',
+      multiplier: '1',
+      currency: 'USD',
+      provider: 'kalshi',
+      providerId: 'KXNFLGAME-27JAN02WASJAC-JAC',
+      outcome: 'yes',
+    };
+    const bet = {
+      ...blankCard,
+      instrument,
+      selected: false,
+      quantity: '14.17',
+      price: '0.705716302047',
+      stake: '10',
+      payout: '14.17',
+      executedAt: null,
+      missingFields: ['time'],
+    };
+    await page.route('**/api/**', (route) => {
+      const name = new URL(route.request().url()).pathname.replace(/^.*\/api\//, '');
+      if (name === 'config')
+        return route.fulfill({
+          json: {
+            sandbox: false,
+            competition: {
+              start: '2026-09-29T17:00:00Z',
+              end: '2027-12-29T18:00:00Z',
+              timezone: 'America/Chicago',
+            },
+            stake: '100',
+            rebuyBelow: '20',
+          },
+        });
+      if (name === 'rules') return route.fulfill({ json: { text: '# Rules', version: 'v' } });
+      if (name === 'screenshot-trades/status')
+        return route.fulfill({ json: { enabled: true, dailyLimit: 20, used: 0, remaining: 20 } });
+      if (name === 'screenshot-trades/read') {
+        if (!reads++)
+          return route.fulfill({
+            status: 504,
+            json: { error: 'Reading the screenshot took too long. Try again.' },
+          });
+        return route.fulfill({
+          json: {
+            warnings: [],
+            holdings: [],
+            trades: [
+              { ...bet, id: 'gap', bet: 'JAX Jaguars' },
+              { ...bet, id: 'doubt', bet: 'Jaguars ML', warnings: ['Marked as a bonus bet.'] },
+            ],
+          },
+        });
+      }
+      if (name === 'events') {
+        postedEvents.push(route.request().postDataJSON());
+        return route.fulfill({ json: { id: 'ev-ok' } });
+      }
+      return route.fulfill({ json: makePond(true) });
+    });
+
+    await page.goto(url);
+    await page.getByRole('button', { name: '+ Publish a trade' }).click();
+    await page.locator('.screenshot-drop input[type="file"]').setInputFiles({
+      name: 'bet.png',
+      mimeType: 'image/png',
+      buffer: TINY_PNG,
+    });
+    await page.getByRole('button', { name: /Read screenshot/ }).click();
+    await expect(page.getByText(/took too long/)).toBeVisible();
+    await page.getByRole('button', { name: /Try again/ }).click();
+
+    const card = page.locator('.review-card').first();
+    const tick = card.locator('input[type="checkbox"]');
+    await expect(card.getByLabel('Platform')).toHaveValue('DraftKings');
+    await expect(card.getByLabel('Stake ($)')).toHaveValue('10');
+    await expect(card.getByLabel('Total payout ($)')).toHaveValue('14.17');
+    await expect(card.getByText(/Contracts|0\.7057/)).toHaveCount(0);
+    await expect(card.getByText('Bet $10.00 · pays $14.17 if it wins')).toBeVisible();
+
+    // The time was the only gap. Emptying a value unticks the card, filling it ticks it again.
+    await expect(tick).not.toBeChecked();
+    await card.getByRole('button', { name: 'Use now' }).click();
+    await expect(tick).toBeChecked();
+    await card.getByLabel('Stake ($)').fill('');
+    await expect(tick).not.toBeChecked();
+    await card.getByLabel('Stake ($)').fill('12.50');
+    await expect(tick).toBeChecked();
+
+    // Another warning still needs the player's own tick, and an unticked card stays unticked.
+    const doubtful = page.locator('.review-card').nth(1);
+    await doubtful.getByRole('button', { name: 'Use now' }).click();
+    await expect(doubtful.locator('input[type="checkbox"]')).not.toBeChecked();
+    await tick.uncheck();
+    await card.getByLabel('Fee (USD)').fill('1');
+    await expect(tick).not.toBeChecked();
+    await tick.check();
+
+    await page.getByRole('button', { name: /Publish 1 trade to the tape/ }).click();
+    await page.locator('.modal').waitFor({ state: 'detached' });
+    const { quantity, price } = postedEvents[0].data;
+    assert.equal(quantity, '14.17');
+    assert.equal((Number(quantity) * Number(price)).toFixed(2), '12.50');
     await page.close();
   });
 });

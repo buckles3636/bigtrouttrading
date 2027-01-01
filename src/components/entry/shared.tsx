@@ -1,6 +1,7 @@
 // Pieces used by both the new-entry and the close-position forms.
 import { useState, type ReactNode } from 'react';
 import Decimal from 'decimal.js';
+import { PLATFORMS } from '../../../shared/platforms';
 import type { Api } from '../../client';
 import { Modal } from '../Modal';
 
@@ -14,15 +15,6 @@ export type Holding = {
 };
 export const cents = (v?: string | null) =>
   v == null ? '—' : `${Number(new Decimal(v).mul(100).toFixed(2))}¢`;
-const platforms = [
-  'Kalshi',
-  'Robinhood',
-  'Coinbase',
-  'DraftKings',
-  'Charles Schwab',
-  'Fidelity',
-  'Webull',
-];
 export const localNow = () =>
   new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 // Retain the request ID when retrying the same payload after an ambiguous network failure.
@@ -90,7 +82,7 @@ export function KalshiHelp() {
   );
 }
 export function Platform({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const [other, setOther] = useState(!!value && !platforms.includes(value));
+  const [other, setOther] = useState(!!value && !PLATFORMS.includes(value));
   return (
     <>
       <label>
@@ -105,7 +97,7 @@ export function Platform({ value, onChange }: { value: string; onChange: (v: str
           }}
         >
           <option value="">Choose…</option>
-          {platforms.map((p) => (
+          {PLATFORMS.map((p) => (
             <option key={p}>{p}</option>
           ))}
           <option value="other">Other…</option>

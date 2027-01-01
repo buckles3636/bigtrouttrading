@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import Decimal from 'decimal.js';
 import { optionSymbol } from '../../../shared/instruments';
+import type { HandPrefill } from '../../../shared/review-card';
 import { kalshiShareLink, parseAmount, parsePrice, unitsFor } from '../../../shared/trade-entry';
 import { currency } from '../../format';
-import { ScreenshotEntry, type HandPrefill } from './ScreenshotEntry';
+import { ScreenshotEntry } from './ScreenshotEntry';
 import {
   attempt,
   cents,
