@@ -5,12 +5,14 @@ import { futuresProducts } from './coinbase-futures.ts';
 import { config } from './config.ts';
 import {
   findKalshiCandidates,
+  normalizeLeague,
   normText,
   parsePeriod,
   playerMatchesCandidate,
   textMatchesName,
   type KalshiCandidate,
   type KalshiSearchDeps,
+  type KalshiSearchStatus,
 } from './kalshi-search.ts';
 import { buildLegInstrument, type Event, type Instrument } from './ledger.ts';
 import { parallelLimit } from './pricing.ts';
@@ -104,6 +106,8 @@ export type MatchedLegResult = {
   title: string | null;
   eventSummary: string | null;
   ambiguousGame?: boolean;
+  warningNote?: string;
+  kalshiError?: boolean;
   yesAsk: string | null;
   noAsk: string | null;
   yesBid: string | null;
@@ -233,6 +237,20 @@ function marketTeamCode(c: KalshiCandidate): string {
   return suffix.replace(/\d+$/, '');
 }
 
+const PRO_LEAGUES = new Set(['nfl', 'nba', 'nhl', 'mlb']);
+
+/** Checks candidate fields separately so college/soccer whole-school matching works against yesLabel ("Marist") or title ("Marist wins"). */
+function candidateMatchesTeam(c: KalshiCandidate, team: string, league: string | null): boolean {
+  if (textMatchesName(c.yesLabel, team, league)) return true;
+  if (textMatchesName(c.title, team, league)) return true;
+  const lg = normalizeLeague(league);
+  if (!league || (lg && PRO_LEAGUES.has(lg))) {
+    const code = marketTeamCode(c);
+    if (code && textMatchesName(code, team, league)) return true;
+  }
+  return false;
+}
+
 /**
  * Groups single-game candidates by Kalshi's team bucket and identifies the unique bucket
  * matching `pickedTeam`. Returns null if 0 or >1 buckets match (never guesses on ambiguity).
@@ -251,15 +269,38 @@ function pickUniqueTeamBucket(
   }
   const matchingKeys: string[] = [];
   for (const [key, list] of buckets) {
-    const sample = list[0];
-    const hay = `${sample.title} ${sample.yesLabel} ${marketTeamCode(sample)}`;
-    if (textMatchesName(hay, pickedTeam, league)) matchingKeys.push(key);
+    if (candidateMatchesTeam(list[0], pickedTeam, league)) matchingKeys.push(key);
   }
   if (matchingKeys.length !== 1) return null;
   const matchedKey = matchingKeys[0];
   const others = new Map<string, KalshiCandidate[]>();
   for (const [k, v] of buckets) if (k !== matchedKey) others.set(k, v);
   return { matched: buckets.get(matchedKey)!, others };
+}
+
+/**
+ * Unified contract-target & outcome derivation shared by deterministic matching and AI verification:
+ * - When `leg.side` is 'yes' or 'no' (Kalshi / Robinhood contract slip), `side` IS the outcome and the
+ *   named team/line IS the contract itself regardless of +/- sign or over/under wording.
+ * - When `leg.side` is null (sportsbook bet slip), apply sportsbook rules (-X => picked YES, +X => opponent NO,
+ *   over => YES, under => NO).
+ */
+function deriveLineSpec(leg: ExtractedLeg): {
+  outcome: 'yes' | 'no' | null;
+  targetTeam: 'picked' | 'opponent';
+} {
+  if (leg.side === 'yes' || leg.side === 'no') {
+    return { outcome: leg.side, targetTeam: 'picked' };
+  }
+  if (leg.overUnder === 'over' || leg.overUnder === 'under') {
+    return { outcome: leg.overUnder === 'under' ? 'no' : 'yes', targetTeam: 'picked' };
+  }
+  if (leg.line !== null && (leg.market === 'spread' || leg.market === 'period' || !leg.market)) {
+    return leg.line > 0
+      ? { outcome: 'no', targetTeam: 'opponent' }
+      : { outcome: 'yes', targetTeam: 'picked' };
+  }
+  return { outcome: null, targetTeam: 'picked' };
 }
 
 function candidatePlayerText(c: KalshiCandidate): string {
@@ -329,42 +370,39 @@ function matchKalshiDeterministically(
   // Ensure all deterministic game matches operate on ONE event (never a mixed pool of two games).
   const eventTickers = new Set(candidates.map((c) => c.eventTicker).filter(Boolean));
 
-  // 2. Spread bet (negative = picked team YES; positive = OTHER team in this game NO).
-  if (leg.market === 'spread' && leg.line !== null && leg.pickedTeamOrPlayer) {
+  const spec = deriveLineSpec(leg);
+
+  // 2. Spread bet (uses deriveLineSpec: contract-side slips follow named team + side; sportsbook +X flips to opponent NO).
+  if (leg.market === 'spread' && leg.line !== null && leg.pickedTeamOrPlayer && spec.outcome) {
     const spreadCands = candidates.filter(
       (c) => c.strikeType === 'greater' && c.floorStrike !== null,
     );
     if (spreadCands.length && eventTickers.size <= 1) {
       const bucketed = pickUniqueTeamBucket(spreadCands, leg.pickedTeamOrPlayer, leg.league);
       if (!bucketed) return null;
-      if (leg.line < 0) {
+      let targetCands: KalshiCandidate[] | null = null;
+      if (spec.targetTeam === 'picked') {
+        targetCands = bucketed.matched;
+      } else if (bucketed.others.size === 1) {
+        targetCands = [...bucketed.others.values()][0];
+      }
+      if (targetCands) {
         const picked = selectLineCandidate(
-          bucketed.matched,
+          targetCands,
           Math.abs(leg.line),
-          'yes',
-          `${leg.pickedTeamOrPlayer} ${leg.line}`,
+          spec.outcome,
+          leg.exactWording || `${leg.pickedTeamOrPlayer} ${leg.line > 0 ? '+' : ''}${leg.line}`,
         );
-        if (picked) return { choice: picked, outcome: 'yes' };
-      } else if (leg.line > 0) {
-        // Underdog +X: opponent does NOT win by over X -> the unique OTHER team bucket NO.
-        if (bucketed.others.size !== 1) return null;
-        const oppCands = [...bucketed.others.values()][0];
-        const picked = selectLineCandidate(
-          oppCands,
-          Math.abs(leg.line),
-          'no',
-          `${leg.pickedTeamOrPlayer} +${leg.line}`,
-        );
-        if (picked) return { choice: picked, outcome: 'no' };
+        if (picked) return { choice: picked, outcome: spec.outcome };
       }
     }
   }
 
-  // 3. Total / team total / player stat with numeric line and over/under.
+  // 3. Total / team total / player stat with numeric line and outcome (from side or over/under).
   if (
     (leg.market === 'total' || leg.market === 'team_total' || leg.market === 'player_stat') &&
     leg.line !== null &&
-    leg.overUnder
+    spec.outcome
   ) {
     let pool = candidates.filter((c) => c.strikeType === 'greater' && c.floorStrike !== null);
     if (eventTickers.size > 1) return null;
@@ -378,14 +416,13 @@ function matchKalshiDeterministically(
       pool = filterCandidatesForPlayer(pool, leg.pickedTeamOrPlayer);
     }
     if (pool.length) {
-      const outcome: 'yes' | 'no' = leg.overUnder === 'under' ? 'no' : 'yes';
       const picked = selectLineCandidate(
         pool,
         Math.abs(leg.line),
-        outcome,
-        `${leg.overUnder} ${leg.line}`,
+        spec.outcome,
+        leg.exactWording || `${leg.overUnder ?? 'over'} ${leg.line}`,
       );
-      if (picked) return { choice: picked, outcome };
+      if (picked) return { choice: picked, outcome: spec.outcome };
     }
   }
 
@@ -398,11 +435,7 @@ function matchKalshiDeterministically(
   ) {
     const nonLine = candidates.filter((c) => c.floorStrike === null);
     const teamMatches = nonLine.filter((c) =>
-      textMatchesName(
-        `${c.yesLabel} ${c.title} ${marketTeamCode(c)}`,
-        leg.pickedTeamOrPlayer!,
-        leg.league,
-      ),
+      candidateMatchesTeam(c, leg.pickedTeamOrPlayer!, leg.league),
     );
     if (teamMatches.length === 1) {
       return { winner: teamMatches[0], outcome: leg.side === 'no' ? 'no' : 'yes' };
@@ -439,6 +472,64 @@ function significantWords(text: string): string[] {
  * code validates period, team/player, side, line, and non-game option/event overlap.
  * What code cannot prove becomes 'check' (unticked) or 'none'.
  */
+const MONTH_PATTERNS: [string, RegExp][] = [
+  ['JAN', /\bjan(?:uary)?\b/i],
+  ['FEB', /\bfeb(?:ruary)?\b/i],
+  ['MAR', /\bmar(?:ch)?\b/i],
+  ['APR', /\bapr(?:il)?\b/i],
+  ['MAY', /\bmay\b/i],
+  ['JUN', /\bjun(?:e)?\b/i],
+  ['JUL', /\bjul(?:y)?\b/i],
+  ['AUG', /\baug(?:ust)?\b/i],
+  ['SEP', /\bsep(?:t(?:ember)?)?\b/i],
+  ['OCT', /\boct(?:ober)?\b/i],
+  ['NOV', /\bnov(?:ember)?\b/i],
+  ['DEC', /\bdec(?:ember)?\b/i],
+];
+
+function extractMonths(text: string): string[] {
+  const out = new Set<string>();
+  for (const [code, re] of MONTH_PATTERNS) if (re.test(text)) out.add(code);
+  const tickerMonth = /-\d{2}(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(?:\d{2}|-|$)/i.exec(
+    text,
+  );
+  if (tickerMonth) out.add(tickerMonth[1].toUpperCase());
+  return [...out];
+}
+
+function extractYears(text: string, eventTicker = ''): string[] {
+  const out = new Set<string>([...text.matchAll(/\b(20\d{2})\b/g)].map((m) => m[1]));
+  const tickerYr = /-(\d{2})(?:[A-Z]{3}|-|$)/.exec(eventTicker)?.[1];
+  if (tickerYr) out.add(`20${tickerYr}`);
+  return [...out];
+}
+
+/** Parses numeric thresholds including $100k, 1.5m, 0.3%, 25bps, $70,000.00 (excluding years & calendar days). */
+function extractThresholdNumbers(text: string): number[] {
+  const cleaned = text
+    .replace(/,/g, '')
+    .replace(/\b20\d{2}\b/g, ' ')
+    .replace(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\b/gi, ' ');
+  const out: number[] = [];
+  for (const m of cleaned.matchAll(
+    /(?:^|[^\w.])\$?(\d+(?:\.\d+)?)\s*(k|m|b|%|bps)?(?=$|[^\w.])/gi,
+  )) {
+    let val = Number(m[1]);
+    if (!Number.isFinite(val)) continue;
+    const unit = (m[2] || '').toLowerCase();
+    if (unit === 'k') val *= 1_000;
+    else if (unit === 'm') val *= 1_000_000;
+    else if (unit === 'b') val *= 1_000_000_000;
+    out.push(val);
+  }
+  return out;
+}
+
+/**
+ * Verifies a second-stage AI contract pick in code. AI NEVER unilaterally declares 'exact':
+ * code validates period, side, team/player, line, month/year, numbers (k/m/%/bps), and uniqueness.
+ * Default for AI picks is 'check' (unticked); only fully proven matches become 'exact'.
+ */
 function verifyAiPick(
   leg: ExtractedLeg,
   betText: string,
@@ -457,25 +548,13 @@ function verifyAiPick(
   if (per === '' && seriesHasPeriod) return emptyLegResult(betText, alts);
   if (per !== '' && !chosen.seriesTicker.includes(per)) return emptyLegResult(betText, alts);
 
-  // 2. Code-derived side verification: if the bet specifies yes/no, over/under, or spread sign,
-  //    AI's outcome MUST match code's derived side, otherwise reject!
-  let expectedOutcome: 'yes' | 'no' | null = null;
-  if (leg.side === 'yes' || leg.side === 'no') {
-    expectedOutcome = leg.side;
-  } else if (leg.overUnder === 'over' || leg.overUnder === 'under') {
-    expectedOutcome = leg.overUnder === 'under' ? 'no' : 'yes';
-  } else if (
-    leg.line !== null &&
-    (leg.market === 'spread' || leg.market === 'period' || !leg.market)
-  ) {
-    expectedOutcome = leg.line > 0 ? 'no' : 'yes';
-  }
-  if (expectedOutcome && picked.outcome !== expectedOutcome) {
+  // 2. Code-derived side verification using the same deriveLineSpec helper.
+  const spec = deriveLineSpec(leg);
+  if (spec.outcome && picked.outcome !== spec.outcome) {
     return emptyLegResult(betText, alts);
   }
 
-  // 3. Reject mismatched market kinds: a "to score first" / "other" prop is never a game moneyline,
-  //    and a bet with a numeric line when market is null cannot silently match a non-line moneyline.
+  // 3. Reject mismatched market kinds.
   if (leg.market === 'other' && chosen.seriesTicker.endsWith('GAME')) {
     return emptyLegResult(betText, alts);
   }
@@ -484,7 +563,6 @@ function verifyAiPick(
   }
 
   // 4. Team / player verification on sports markets.
-  const candText = `${chosen.title} ${chosen.yesLabel} ${marketTeamCode(chosen)}`;
   const isGameSports =
     leg.market === 'winner' ||
     leg.market === 'spread' ||
@@ -498,14 +576,8 @@ function verifyAiPick(
     const matching = filterCandidatesForPlayer([chosen], leg.pickedTeamOrPlayer);
     if (!matching.length) return emptyLegResult(betText, alts);
   } else if (isGameSports && leg.pickedTeamOrPlayer) {
-    const matchesPicked = textMatchesName(candText, leg.pickedTeamOrPlayer, leg.league);
-    const isPositiveSpread =
-      leg.line !== null &&
-      leg.line > 0 &&
-      !leg.overUnder &&
-      (leg.market === 'spread' || leg.market === 'period');
-    if (isPositiveSpread) {
-      // Positive spread underdog: contract must be opponent NO, NEVER picked team.
+    const matchesPicked = candidateMatchesTeam(chosen, leg.pickedTeamOrPlayer, leg.league);
+    if (spec.targetTeam === 'opponent') {
       if (matchesPicked || picked.outcome !== 'no') return emptyLegResult(betText, alts);
     } else if (!matchesPicked) {
       return emptyLegResult(betText, alts);
@@ -540,6 +612,7 @@ function verifyAiPick(
           title: verified.main.title || verified.main.yesLabel,
           eventSummary: formatEventSummary(verified.main),
           ambiguousGame: verified.main.ambiguousGame,
+          warningNote: verified.main.warningNote,
           yesAsk: verified.main.yesAsk,
           noAsk: verified.main.noAsk,
           yesBid: verified.main.yesBid,
@@ -555,7 +628,6 @@ function verifyAiPick(
         };
       }
     }
-    // Bet had a numeric line, but chosen contract has no floorStrike (e.g. winner contract for -0.5) -> never exact!
     return {
       bet: betText,
       matchQuality: 'check',
@@ -565,6 +637,7 @@ function verifyAiPick(
       title: chosen.title || chosen.yesLabel,
       eventSummary: formatEventSummary(chosen),
       ambiguousGame: chosen.ambiguousGame,
+      warningNote: chosen.warningNote,
       yesAsk: chosen.yesAsk,
       noAsk: chosen.noAsk,
       yesBid: chosen.yesBid,
@@ -585,6 +658,7 @@ function verifyAiPick(
       title: chosen.title || chosen.yesLabel,
       eventSummary: formatEventSummary(chosen),
       ambiguousGame: chosen.ambiguousGame,
+      warningNote: chosen.warningNote,
       yesAsk: chosen.yesAsk,
       noAsk: chosen.noAsk,
       yesBid: chosen.yesBid,
@@ -595,60 +669,92 @@ function verifyAiPick(
   }
 
   // 7. Non-game prediction / futures / politics / economics / crypto_price:
-  //    Verify year, numeric thresholds (including small decimals like 0.3%), option, and event overlap in code.
+  //    Default to 'check'. Only upgrade to 'exact' when option, side, every date part (year + month),
+  //    every number (including k/m/%/bps), AND event uniqueness are proven in code!
   const fullHay = `${chosen.eventTitle} ${chosen.title} ${chosen.yesLabel} ${chosen.ticker}`;
   const fullNorm = normText(fullHay);
+  const wording = leg.exactWording || '';
 
-  // Explicit 4-digit year in wording (e.g. "2027 Super Bowl") must match candidate year (never 2028!).
-  if (leg.exactWording) {
-    const reqYears = [
-      ...new Set([...leg.exactWording.matchAll(/\b(20\d{2})\b/g)].map((m) => m[1])),
-    ];
-    if (reqYears.length) {
-      const candYears = [...new Set([...fullHay.matchAll(/\b(20\d{2})\b/g)].map((m) => m[1]))];
-      const tickerYr = /-(\d{2})(?:[A-Z]{3}|-|$)/.exec(chosen.eventTicker)?.[1];
-      if (tickerYr) candYears.push(`20${tickerYr}`);
-      if (candYears.length && !reqYears.some((y) => candYears.includes(y))) {
-        return emptyLegResult(betText, alts);
-      }
-    }
+  // Years: explicit year must match candidate year; wrong year is rejected.
+  const reqYears = extractYears(wording);
+  const candYears = extractYears(fullHay, chosen.eventTicker);
+  if (reqYears.length && candYears.length && !reqYears.some((y) => candYears.includes(y))) {
+    return emptyLegResult(betText, alts);
   }
+  const yearProven = !reqYears.length || reqYears.every((y) => candYears.includes(y));
 
-  let optionProven = false;
+  // Months: explicit month must match candidate month; wrong month is rejected!
+  const reqMonths = extractMonths(wording);
+  const candMonths = extractMonths(`${chosen.eventTitle} ${chosen.title} ${chosen.eventTicker}`);
+  if (reqMonths.length && candMonths.length && !reqMonths.some((m) => candMonths.includes(m))) {
+    return emptyLegResult(betText, alts);
+  }
+  const monthProven = !reqMonths.length || reqMonths.every((m) => candMonths.includes(m));
+
+  // Option / team / choice verification.
+  let optionProven = !leg.pickedTeamOrPlayer;
   if (leg.pickedTeamOrPlayer) {
     const pickedWords = significantWords(leg.pickedTeamOrPlayer);
-    const matchesTeam = textMatchesName(candText, leg.pickedTeamOrPlayer, leg.league);
+    const matchesTeam = candidateMatchesTeam(chosen, leg.pickedTeamOrPlayer, leg.league);
     const wordsHit = pickedWords.length > 0 && pickedWords.every((w) => fullNorm.includes(w));
-    if (!matchesTeam && !wordsHit) {
-      const anyHit = pickedWords.some((w) => fullNorm.includes(w));
-      if (!anyHit) return emptyLegResult(betText, alts);
-    } else {
+    if (matchesTeam || wordsHit) {
       optionProven = true;
+    } else if (!pickedWords.some((w) => fullNorm.includes(w))) {
+      return emptyLegResult(betText, alts);
     }
   }
-  const wordingWords = significantWords(leg.exactWording || '');
+
+  // Numbers (handles $100k, 1.5m, 0.3%, 25bps, $70,000): every number shown in wording must match!
+  const reqNums = extractThresholdNumbers(wording);
+  const candNums = [
+    ...(chosen.floorStrike !== null ? [chosen.floorStrike] : []),
+    ...extractThresholdNumbers(`${chosen.title} ${chosen.yesLabel}`),
+  ];
+  let numbersProven = true;
+  if (reqNums.length) {
+    if (chosen.floorStrike !== null) {
+      numbersProven = reqNums.some((n) => Math.abs(n - chosen.floorStrike!) < 1e-6);
+    } else {
+      numbersProven = reqNums.every((n) => candNums.some((cn) => Math.abs(cn - n) < 1e-6));
+    }
+  }
+
+  // Event uniqueness: if multiple distinct candidate events fit the same bet (e.g. 2027 & 2028 Super Bowl
+  // when slip has no year), never mark 'exact' — leave as 'check'!
+  const distinctEvents = new Set(candidates.map((c) => c.eventTicker).filter(Boolean));
+  let eventUnique = distinctEvents.size <= 1;
+  if (!eventUnique) {
+    // Multiple events present: unique only if exactly ONE event matches all requested years/months/option.
+    const matchingEvents = new Set<string>();
+    for (const c of candidates) {
+      const cHay = `${c.eventTitle} ${c.title} ${c.yesLabel} ${c.ticker}`;
+      const cYrs = extractYears(cHay, c.eventTicker);
+      const cMos = extractMonths(`${c.eventTitle} ${c.title} ${c.eventTicker}`);
+      if (reqYears.length && !reqYears.every((y) => cYrs.includes(y))) continue;
+      if (reqMonths.length && !reqMonths.every((m) => cMos.includes(m))) continue;
+      if (
+        leg.pickedTeamOrPlayer &&
+        !candidateMatchesTeam(c, leg.pickedTeamOrPlayer, leg.league) &&
+        !significantWords(leg.pickedTeamOrPlayer).every((w) => normText(cHay).includes(w))
+      )
+        continue;
+      if (c.eventTicker) matchingEvents.add(c.eventTicker);
+    }
+    eventUnique = matchingEvents.size === 1;
+  }
+
+  const wordingWords = significantWords(wording);
   const wordingHits = wordingWords.filter((w) => fullNorm.includes(w)).length;
   const wordingProven = wordingWords.length > 0 && wordingHits >= Math.min(2, wordingWords.length);
 
-  // Check ALL numeric strike values in wording (including decimals like "0.3%" vs 0.4, or "$70,000" vs 70000).
-  let strikeMismatch = false;
-  if (chosen.floorStrike !== null && leg.exactWording) {
-    const cleanedWording = leg.exactWording
-      .replace(/,/g, '')
-      .replace(/\b20\d{2}\b/g, ' ')
-      .replace(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\b/gi, ' ');
-    const nums = [...cleanedWording.matchAll(/(?:^|[^\w.])(\d+(?:\.\d+)?)(?!\w)/g)].map((m) =>
-      Number(m[1]),
-    );
-    if (nums.length && !nums.some((n) => Math.abs(n - chosen.floorStrike!) < 1e-6)) {
-      strikeMismatch = true;
-    }
-  }
   const quality: MatchQuality =
-    !strikeMismatch &&
     !chosen.ambiguousGame &&
-    wordingProven &&
-    (!leg.pickedTeamOrPlayer || optionProven)
+    yearProven &&
+    monthProven &&
+    optionProven &&
+    numbersProven &&
+    eventUnique &&
+    wordingProven
       ? 'exact'
       : 'check';
 
@@ -661,6 +767,7 @@ function verifyAiPick(
     title: chosen.title || chosen.yesLabel,
     eventSummary: formatEventSummary(chosen),
     ambiguousGame: chosen.ambiguousGame,
+    warningNote: chosen.warningNote,
     yesAsk: chosen.yesAsk,
     noAsk: chosen.noAsk,
     yesBid: chosen.yesBid,
@@ -698,6 +805,7 @@ function deterministicResult(
       title: det.winner.title || det.winner.yesLabel,
       eventSummary: formatEventSummary(det.winner),
       ambiguousGame: det.winner.ambiguousGame,
+      warningNote: det.winner.warningNote,
       yesAsk: det.winner.yesAsk,
       noAsk: det.winner.noAsk,
       yesBid: det.winner.yesBid,
@@ -716,6 +824,7 @@ function deterministicResult(
     title: main.title || main.yesLabel,
     eventSummary: formatEventSummary(main),
     ambiguousGame: main.ambiguousGame,
+    warningNote: main.warningNote,
     yesAsk: main.yesAsk,
     noAsk: main.noAsk,
     yesBid: main.yesBid,
@@ -732,9 +841,14 @@ export async function matchKalshiLeg(
   deps: KalshiSearchDeps & { openai?: OpenAIOptions } = {},
 ): Promise<MatchedLegResult> {
   const betText = describeExtractedLeg(leg);
-  const candidates = await findKalshiCandidates(leg, deps);
+  const status: KalshiSearchStatus = { kalshiError: false, partial: false };
+  const candidates = await findKalshiCandidates(leg, { ...deps, status });
   const alts = candidates.slice(0, 12).map(toAlt);
-  if (!candidates.length) return emptyLegResult(betText);
+  if (!candidates.length) {
+    const empty = emptyLegResult(betText);
+    if (status.kalshiError) empty.kalshiError = true;
+    return empty;
+  }
 
   const det = matchKalshiDeterministically(leg, candidates);
   if (det) return deterministicResult(betText, det, alts);
@@ -1043,11 +1157,14 @@ export async function buildReviewCards(
         job.result = emptyLegResult(job.betText);
         return;
       }
-      const candidates = await findKalshiCandidates(job.leg, { ...deps, signal });
+      const status: KalshiSearchStatus = { kalshiError: false, partial: false };
+      const candidates = await findKalshiCandidates(job.leg, { ...deps, signal, status });
       job.candidates = candidates;
       job.alts = candidates.slice(0, 12).map(toAlt);
       if (!candidates.length) {
-        job.result = emptyLegResult(job.betText);
+        const empty = emptyLegResult(job.betText);
+        if (status.kalshiError) empty.kalshiError = true;
+        job.result = empty;
         return;
       }
       const det = matchKalshiDeterministically(job.leg, candidates);
@@ -1530,7 +1647,9 @@ export async function buildReviewCards(
         const sideWarn = sideLooksWrong(mOutcome, price, m.yesAsk, m.noAsk);
         if (sideWarn) warnings.push(sideWarn);
       }
-      if (m.ambiguousGame) {
+      if (m.warningNote) {
+        warnings.push(m.warningNote);
+      } else if (m.ambiguousGame) {
         warnings.push(
           'Multiple open games match this bet (no date shown). Confirm the game and date before posting.',
         );
@@ -1551,11 +1670,18 @@ export async function buildReviewCards(
         warnings.push('Two parlay legs matched the same Kalshi contract. Choose another contract.');
       }
       instrument = buildLegInstrument({ legs });
-      if (matchedLegs.some((m) => m.ambiguousGame)) {
+      const legNotes = [
+        ...new Set(matchedLegs.map((m) => m.warningNote).filter(Boolean)),
+      ] as string[];
+      if (legNotes.length || matchedLegs.some((m) => m.ambiguousGame)) {
         matchQuality = 'check';
-        warnings.push(
-          'Multiple open games match one or more legs (no date shown). Confirm the games and dates before posting.',
-        );
+        if (legNotes.length) {
+          warnings.push(...legNotes);
+        } else {
+          warnings.push(
+            'Multiple open games match one or more legs (no date shown). Confirm the games and dates before posting.',
+          );
+        }
       } else if (matchedLegs.some((m) => m.matchQuality === 'check')) {
         matchQuality = 'check';
         warnings.push(
@@ -1581,10 +1707,13 @@ export async function buildReviewCards(
     } else {
       matchQuality = 'none';
       if (!alreadyDecided) missingFields.push('contract');
+      const hadKalshiError = matchedLegs.some((m) => m.kalshiError);
       warnings.push(
-        matchedLegs.length > 1
-          ? 'One or more parlay legs had no matching Kalshi contract. Choose a contract for each leg.'
-          : 'No matching Kalshi contract found. Choose one below or enter by hand.',
+        hadKalshiError
+          ? 'Could not reach Kalshi right now. Try again in a moment or choose a contract below.'
+          : matchedLegs.length > 1
+            ? 'One or more parlay legs had no matching Kalshi contract. Choose a contract for each leg.'
+            : 'No matching Kalshi contract found. Choose one below or enter by hand.',
       );
     }
 
@@ -1670,7 +1799,10 @@ export async function buildReviewCards(
         w.includes('Could not verify') ||
         w.includes('could not be fully verified') ||
         w.includes('Multiple open games') ||
-        w.includes('more than one open ticket'),
+        w.includes('more than one open ticket') ||
+        w.includes('Slip date (') ||
+        w.includes('partial game list') ||
+        w.includes('Could not reach Kalshi'),
     );
 
     cards.push({

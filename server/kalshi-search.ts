@@ -22,6 +22,7 @@ export type KalshiCandidate = {
   noAsk: string | null;
   last: string | null;
   ambiguousGame?: boolean;
+  warningNote?: string;
 };
 
 type CacheEntry<T> = { value: T; expiresAt: number };
@@ -1002,6 +1003,7 @@ export function normalizeLeague(league: string | null): string | null {
   if (!league) return null;
   const key = league.toLowerCase().replace(/[^a-z0-9]/g, '');
   if (!key) return null;
+  const words = new Set(normText(league).split(' '));
   // Women's leagues MUST be checked before men's ("womensbasketball" contains "mensbasketball").
   if (key.includes('wnba')) return 'wnba';
   if (key.includes('ncaaw') || (key.includes('women') && key.includes('basketball')))
@@ -1015,10 +1017,6 @@ export function normalizeLeague(league: string | null): string | null {
     return null;
   if (key.includes('baseball') && (key.includes('ncaa') || key.includes('college'))) return null;
   if (LEAGUE_PREFIX[key]) return key;
-  if (key === 'nfl' || key === 'profootball') return 'nfl';
-  if (key === 'nba' || key === 'probasketball') return 'nba';
-  if (key === 'nhl' || key === 'prohockey') return 'nhl';
-  if (key === 'mlb' || key === 'probaseball') return 'mlb';
   if (
     key.includes('ncaam') ||
     key === 'ncaab' ||
@@ -1029,9 +1027,17 @@ export function normalizeLeague(league: string | null): string | null {
   )
     return 'ncaamb';
   if (key.includes('ncaaf') || key.includes('collegefootball')) return 'ncaafb';
-  if (key.includes('premierleague') || key === 'epl') return 'epl';
-  if (key === 'ufc') return 'ufc';
-  if (key === 'mls') return 'mls';
+  if (words.has('nfl') || key.includes('profootball') || key.includes('nationalfootballleague'))
+    return 'nfl';
+  if (words.has('nba') || key.includes('probasketball') || key.includes('nationalbasketball'))
+    return 'nba';
+  if (words.has('nhl') || key.includes('prohockey') || key.includes('nationalhockeyleague'))
+    return 'nhl';
+  if (words.has('mlb') || key.includes('probaseball') || key.includes('majorleaguebaseball'))
+    return 'mlb';
+  if (key.includes('premierleague') || words.has('epl')) return 'epl';
+  if (words.has('ufc')) return 'ufc';
+  if (words.has('mls')) return 'mls';
   return null;
 }
 
@@ -1072,7 +1078,8 @@ export function resolveTeams(text: string, league: string | null = null): TeamDe
  */
 export function normalizeSchoolName(s: string): string {
   const stripped = s
-    .replace(/\s+wins\b.*$/i, '')
+    .replace(/^will\s+/i, '')
+    .replace(/\s+wins?\b.*$/i, '')
     .replace(/\s+(?:over|under)\s+\d.*$/i, '')
     .replace(/\?+$/, '')
     .trim();
@@ -1398,29 +1405,51 @@ export function desiredSeriesForGame(
   return per ? [`${prefix}${per}`, `${prefix}${per}WINNER`] : [`${prefix}GAME`];
 }
 
+export type KalshiSearchStatus = {
+  kalshiError: boolean;
+  partial: boolean;
+};
+
 export type KalshiSearchDeps = {
   kalshiApiUrl?: string;
   kalshiSearchUrl?: string;
   request?: typeof fetch;
   signal?: AbortSignal;
+  status?: KalshiSearchStatus;
 };
 
-async function fetchJson(
+type FetchResult =
+  { ok: true; status: number; data: any } | { ok: false; status: number; notFound: boolean };
+
+async function fetchJsonResult(
   url: string,
   request: typeof fetch,
   timeoutMs = 8000,
   signal?: AbortSignal,
-): Promise<any | null> {
-  try {
-    const sig = signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
-      : AbortSignal.timeout(timeoutMs);
-    const r = await request(url, { signal: sig, redirect: 'error' });
-    if (r.status === 404 || !r.ok) return null;
-    return await r.json();
-  } catch {
-    return null;
+): Promise<FetchResult> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const sig = signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+        : AbortSignal.timeout(timeoutMs);
+      const r = await request(url, { signal: sig, redirect: 'error' });
+      if (r.status === 404) return { ok: false, status: 404, notFound: true };
+      if (r.ok) return { ok: true, status: r.status, data: await r.json() };
+      // Retry once on transient 429 / 5xx before reporting failure.
+      if (attempt === 0 && (r.status === 429 || r.status >= 500) && !signal?.aborted) {
+        await new Promise((res) => setTimeout(res, r.status === 429 ? 350 : 200));
+        continue;
+      }
+      return { ok: false, status: r.status, notFound: false };
+    } catch {
+      if (attempt === 0 && !signal?.aborted) {
+        await new Promise((res) => setTimeout(res, 200));
+        continue;
+      }
+      return { ok: false, status: 0, notFound: false };
+    }
   }
+  return { ok: false, status: 0, notFound: false };
 }
 
 export async function fetchEventMarkets(
@@ -1432,13 +1461,17 @@ export async function fetchEventMarkets(
   if (cached) return cached;
   const api = (deps.kalshiApiUrl ?? config.kalshiApiUrl).replace(/\/+$/, '');
   const req = deps.request ?? fetch;
-  const data = await fetchJson(
+  const res = await fetchJsonResult(
     `${api}/events/${encodeURIComponent(key)}?with_nested_markets=true`,
     req,
     8000,
     deps.signal,
   );
-  if (!data) return [];
+  if (!res.ok) {
+    if (!res.notFound && deps.status) deps.status.kalshiError = true;
+    return [];
+  }
+  const data = res.data;
   const rawMarkets: any[] = [...(data.markets ?? []), ...(data.event?.markets ?? [])];
   const seen = new Map<string, KalshiCandidate>();
   const eventTitle = data.event?.title ?? '';
@@ -1455,25 +1488,40 @@ export async function fetchEventMarkets(
 async function fetchSeriesOpenEvents(
   seriesTicker: string,
   deps: KalshiSearchDeps = {},
-): Promise<{ eventTicker: string; title: string; subTitle: string }[]> {
+): Promise<{
+  events: { eventTicker: string; title: string; subTitle: string }[];
+  complete: boolean;
+}> {
   const key = seriesTicker.toUpperCase();
   const cached = seriesEventsCache.get(key);
-  if (cached) return cached;
+  if (cached) return { events: cached, complete: true };
   const api = (deps.kalshiApiUrl ?? config.kalshiApiUrl).replace(/\/+$/, '');
   const req = deps.request ?? fetch;
   const seen = new Set<string>();
   const events: { eventTicker: string; title: string; subTitle: string }[] = [];
   let cursor = '';
+  let complete = true;
   // Follow pagination cursor (e.g. college basketball lists >150 open games at once).
+  // Never cache failed or partial pages!
   for (let page = 0; page < 5; page++) {
     const qs = cursor ? `&cursor=${encodeURIComponent(cursor)}` : '';
-    const data = await fetchJson(
+    const res = await fetchJsonResult(
       `${api}/events?series_ticker=${encodeURIComponent(key)}&status=open&limit=100${qs}`,
       req,
       8000,
       deps.signal,
     );
-    const batch: any[] = data?.events ?? [];
+    if (!res.ok) {
+      if (!res.notFound) {
+        complete = false;
+        if (deps.status) {
+          deps.status.kalshiError = true;
+          if (events.length > 0) deps.status.partial = true;
+        }
+      }
+      break;
+    }
+    const batch: any[] = res.data?.events ?? [];
     for (const e of batch) {
       if (typeof e?.event_ticker !== 'string') continue;
       const ticker = String(e.event_ticker).toUpperCase();
@@ -1485,12 +1533,16 @@ async function fetchSeriesOpenEvents(
         subTitle: String(e.sub_title ?? ''),
       });
     }
-    const next = typeof data?.cursor === 'string' ? data.cursor : '';
+    const next = typeof res.data?.cursor === 'string' ? res.data.cursor : '';
     if (!next || !batch.length) break;
+    if (page === 4) {
+      complete = false;
+      if (deps.status) deps.status.partial = true;
+    }
     cursor = next;
   }
-  seriesEventsCache.set(key, events, 180_000);
-  return events;
+  if (complete) seriesEventsCache.set(key, events, 180_000);
+  return { events, complete };
 }
 
 async function fetchMilestoneRelatedEvents(
@@ -1502,15 +1554,16 @@ async function fetchMilestoneRelatedEvents(
   if (cached) return cached;
   const api = (deps.kalshiApiUrl ?? config.kalshiApiUrl).replace(/\/+$/, '');
   const req = deps.request ?? fetch;
-  const data = await fetchJson(
+  const res = await fetchJsonResult(
     `${api}/milestones?related_event_ticker=${encodeURIComponent(key)}&limit=10`,
     req,
     8000,
     deps.signal,
   );
+  if (!res.ok) return [];
   const related = [
     ...new Set<string>(
-      (data?.milestones ?? []).flatMap((m: any) =>
+      (res.data?.milestones ?? []).flatMap((m: any) =>
         Array.isArray(m?.related_event_tickers)
           ? m.related_event_tickers.map((t: unknown) => String(t).toUpperCase())
           : [],
@@ -1529,14 +1582,18 @@ async function fetchSportsMilestones(
   const api = (deps.kalshiApiUrl ?? config.kalshiApiUrl).replace(/\/+$/, '');
   const req = deps.request ?? fetch;
   const since = new Date(Date.now() - 6 * 3600_000).toISOString();
-  const data = await fetchJson(
+  const res = await fetchJsonResult(
     `${api}/milestones?category=Sports&minimum_start_date=${encodeURIComponent(since)}&limit=100`,
     req,
     8000,
     deps.signal,
   );
+  if (!res.ok) {
+    if (!res.notFound && deps.status) deps.status.kalshiError = true;
+    return [];
+  }
   const list: { title: string; league: string; startDate: string; relatedEvents: string[] }[] = (
-    data?.milestones ?? []
+    res.data?.milestones ?? []
   ).map((m: any) => ({
     title: String(m.title ?? ''),
     league: String(m.details?.league ?? ''),
@@ -1559,9 +1616,13 @@ async function fetchTrimmedSeriesCatalog(
   const api = (deps.kalshiApiUrl ?? config.kalshiApiUrl).replace(/\/+$/, '');
   const req = deps.request ?? fetch;
   const qs = category ? `?category=${encodeURIComponent(category)}` : '';
-  const data = await fetchJson(`${api}/series${qs}`, req, 12_000, deps.signal);
+  const res = await fetchJsonResult(`${api}/series${qs}`, req, 12_000, deps.signal);
+  if (!res.ok) {
+    if (!res.notFound && deps.status) deps.status.kalshiError = true;
+    return [];
+  }
   // Keep only ticker, title and category so the 7 MB Sports response stays ~300 KB in memory.
-  const list: { ticker: string; title: string; category: string }[] = (data?.series ?? [])
+  const list: { ticker: string; title: string; category: string }[] = (res.data?.series ?? [])
     .filter((s: any) => typeof s?.ticker === 'string' && typeof s?.title === 'string')
     .map((s: any) => ({
       ticker: String(s.ticker).toUpperCase(),
@@ -1579,13 +1640,14 @@ async function optionalElectionsSearch(
   const searchUrl = deps.kalshiSearchUrl ?? config.kalshiSearchUrl;
   if (!searchUrl || !query.trim()) return [];
   const req = deps.request ?? fetch;
-  const data = await fetchJson(
+  const res = await fetchJsonResult(
     `${searchUrl}?query=${encodeURIComponent(query.trim())}`,
     req,
     5000,
     deps.signal,
   );
-  const pages: any[] = data?.current_page ?? data?.series ?? [];
+  if (!res.ok) return [];
+  const pages: any[] = res.data?.current_page ?? res.data?.series ?? [];
   return [
     ...new Set<string>(
       pages
@@ -1715,16 +1777,16 @@ export async function findKalshiCandidates(
   // 1. Direct Kalshi ticker if visible on the screenshot.
   if (bet.symbol && /^KX[A-Z0-9_-]{3,140}$/i.test(bet.symbol.trim())) {
     const ticker = bet.symbol.trim().toUpperCase();
-    const direct = await fetchJson(
+    const direct = await fetchJsonResult(
       `${api}/markets/${encodeURIComponent(ticker)}`,
       req,
       8000,
       deps.signal,
     );
-    if (direct?.market) {
-      const evTicker = direct.market.event_ticker;
+    if (direct.ok && direct.data?.market) {
+      const evTicker = direct.data.market.event_ticker;
       if (evTicker) add(await fetchEventMarkets(evTicker, deps));
-      const one = toCandidate(direct.market);
+      const one = toCandidate(direct.data.market);
       if (one && !found.has(one.ticker)) found.set(one.ticker, one);
       if (found.size) return [...found.values()];
     }
@@ -1784,9 +1846,11 @@ export async function findKalshiCandidates(
     };
     const matchedGames: MatchedGame[] = [];
 
+    let anyIncompleteList = false;
     await parallelLimit(prefixes, 4, async (prefix) => {
       const pLeague = prefixToLeague(prefix);
-      const gameEvents = await fetchSeriesOpenEvents(`${prefix}GAME`, deps);
+      const { events: gameEvents, complete } = await fetchSeriesOpenEvents(`${prefix}GAME`, deps);
+      if (!complete) anyIncompleteList = true;
       for (const ev of gameEvents) {
         if (!gameMatchesTeams(ev, gameTeams, pLeague)) continue;
         const evDate = parseEventDate(ev.eventTicker);
@@ -1801,10 +1865,13 @@ export async function findKalshiCandidates(
       }
     });
 
-    // Strict date filtering: if bet.eventDate is known, require exact day (diff 0) or unique 1-day timezone neighbor.
-    // If undated and >1 open game matches (same teams on multiple dates, or same cities across leagues), mark ambiguous!
+    // Strict date filtering:
+    // - Exact day (diff 0) -> exact if unique and game list complete.
+    // - Neighbor day (diff 1) -> exact ONLY if BOTH teams are on the slip and matched;
+    //   with only ONE team visible, mark ambiguousGame + warning naming both dates!
     let chosenGame: MatchedGame | null = null;
     let ambiguousGame = false;
+    let warningNote: string | undefined;
     if (matchedGames.length) {
       if (bet.eventDate) {
         const exactDay = matchedGames.filter((g) => g.diff === 0);
@@ -1815,7 +1882,13 @@ export async function findKalshiCandidates(
           ambiguousGame = true;
         } else {
           const nearDay = matchedGames.filter((g) => g.diff === 1);
-          if (nearDay.length === 1) chosenGame = nearDay[0];
+          if (nearDay.length === 1) {
+            chosenGame = nearDay[0];
+            if (gameTeams.length < 2) {
+              ambiguousGame = true;
+              warningNote = `Slip date (${bet.eventDate}) differs from Kalshi game date (${chosenGame.eventDate ?? 'unknown'}). Confirm this is the right game.`;
+            }
+          }
           // diff > 1 (e.g. finished game from last week vs next week's game) -> strictly NO match!
         }
       } else if (matchedGames.length === 1) {
@@ -1827,6 +1900,11 @@ export async function findKalshiCandidates(
         chosenGame = sorted[0];
         ambiguousGame = true;
       }
+    }
+    if (anyIncompleteList && chosenGame) {
+      ambiguousGame = true;
+      warningNote ??=
+        'Kalshi returned a partial game list; confirm this is the right game before posting.';
     }
 
     if (chosenGame) {
@@ -1856,6 +1934,7 @@ export async function findKalshiCandidates(
             eventTitle: chosenGame!.gameTitle || c.eventTitle,
             eventDate: chosenGame!.eventDate || c.eventDate,
             ...(ambiguousGame ? { ambiguousGame: true } : {}),
+            ...(warningNote ? { warningNote } : {}),
           })),
         );
       });
@@ -1973,7 +2052,7 @@ export async function findKalshiCandidates(
     add(await fetchEventMarkets(ev, deps));
   });
   await parallelLimit([...seriesToTry].slice(0, 4), 4, async (series) => {
-    const openEvents = await fetchSeriesOpenEvents(series, deps);
+    const { events: openEvents } = await fetchSeriesOpenEvents(series, deps);
     const ranked = [...openEvents].sort((a, b) => {
       const sa = queryWords.filter((w) =>
         normText(`${a.title} ${a.subTitle} ${a.eventTicker}`).includes(w),

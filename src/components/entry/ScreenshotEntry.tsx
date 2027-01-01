@@ -129,7 +129,10 @@ function hasBlockingWarning(warnings: readonly string[]): boolean {
       w.includes('Could not verify') ||
       w.includes('could not be fully verified') ||
       w.includes('Multiple open games') ||
-      w.includes('more than one open ticket'),
+      w.includes('more than one open ticket') ||
+      w.includes('Slip date (') ||
+      w.includes('partial game list') ||
+      w.includes('Could not reach Kalshi'),
   );
 }
 
@@ -357,9 +360,12 @@ export function ScreenshotEntry({
     const keptWarnings = card.warnings.filter(
       (w) =>
         !w.includes('No matching Kalshi contract') &&
+        !w.includes('Could not reach Kalshi') &&
         !w.includes('Side may be flipped') &&
         !w.includes('Could not verify') &&
         !w.includes('Multiple open games') &&
+        !w.includes('Slip date (') &&
+        !w.includes('partial game list') &&
         !w.includes('No matching open holding') &&
         !w.includes('You only hold'),
     );
@@ -446,8 +452,12 @@ export function ScreenshotEntry({
     const keptWarnings = card.warnings.filter(
       (w) =>
         !w.includes('One or more parlay legs had no matching') &&
+        !w.includes('Could not reach Kalshi') &&
         !w.includes('Two parlay legs matched the same') &&
-        !w.includes('could not be fully verified'),
+        !w.includes('could not be fully verified') &&
+        !w.includes('Multiple open games') &&
+        !w.includes('Slip date (') &&
+        !w.includes('partial game list'),
     );
     const warnings = hasDupLeg
       ? [

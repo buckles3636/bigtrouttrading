@@ -7,6 +7,7 @@ import { loadConfig } from '../server/config.ts';
 import {
   clearKalshiSearchCache,
   desiredSeriesForGame,
+  findKalshiCandidates,
   normalizeLeague,
   statSeriesFor,
   textMatchesName,
@@ -1283,6 +1284,70 @@ test('buildReviewCards enforces cash-out full sizing, odds-vs-payout check, sell
   assert.equal(zonedT.executedLocal, null);
 });
 
+const mkMkt = (ev: string, t: string, title: string, f: number | null, custom: any = null) => ({
+  ticker: `${ev}-${t}`,
+  event_ticker: ev,
+  title,
+  yes_sub_title: title,
+  status: 'active',
+  result: '',
+  strike_type: f === null ? 'structured' : 'greater',
+  floor_strike: f,
+  custom_strike: custom,
+  yes_bid_dollars: '0.50',
+  yes_ask_dollars: '0.50',
+  no_bid_dollars: '0.50',
+  no_ask_dollars: '0.50',
+});
+
+const baseLeg = (x: any) => ({
+  exactWording: null,
+  teamsOrPlayer: [],
+  pickedTeamOrPlayer: null,
+  league: null,
+  market: null,
+  stat: null,
+  period: null,
+  line: null,
+  overUnder: null,
+  side: null,
+  eventDate: null,
+  symbol: null,
+  ...x,
+});
+
+const mkAiWorld = (games: any, events: any, ai: any) => {
+  clearKalshiSearchCache();
+  const request = (async (u: any) => {
+    const url = new URL(String(u));
+    if (url.hostname === 'ai.local')
+      return Response.json({
+        status: 'completed',
+        output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(ai) }] }],
+      });
+    const s = url.searchParams.get('series_ticker');
+    if (url.pathname.endsWith('/events') && s) {
+      const list = (games[s] ?? []).map((g: any) =>
+        Array.isArray(g) ? { event_ticker: g[0], title: g[1], sub_title: g[2] ?? '' } : g,
+      );
+      return Response.json({ events: list });
+    }
+    const id = decodeURIComponent(url.pathname.split('/').pop()!);
+    if (events[id])
+      return Response.json({
+        event: { title: id, series_ticker: id.split('-')[0] },
+        markets: events[id],
+      });
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+  return {
+    kalshiApiUrl: 'http://k/v2',
+    kalshiSearchUrl: '',
+    request,
+    openai: { apiKey: 'x', apiUrl: 'http://ai.local/r', request },
+  };
+};
+
 test('college whole-school matching, cursor pagination, league isolation, strict stat allowlist, AI side/year checks, undated ambiguity, and signed duplicates', async () => {
   // Blocking 1 + Minor 11: college whole-school comparison & dot normalization
   assert.equal(textMatchesName('Westminster (UT) vs Utah St.', 'Utah', 'NCAAMB'), false);
@@ -1327,37 +1392,6 @@ test('college whole-school matching, cursor pagination, league isolation, strict
   assert.deepEqual(statSeriesFor('KXNBA', 'Points + Rebounds', null), ['KXNBAPR']);
 
   // Blocking 1 cursor pagination + Blocking 2 unrecognized league + Blocking 4 AI checks + Blocking 5 undated ambiguity
-  const mkMkt = (ev: string, t: string, title: string, f: number | null, custom: any = null) => ({
-    ticker: `${ev}-${t}`,
-    event_ticker: ev,
-    title,
-    yes_sub_title: title,
-    status: 'active',
-    result: '',
-    strike_type: f === null ? 'structured' : 'greater',
-    floor_strike: f,
-    custom_strike: custom,
-    yes_bid_dollars: '0.50',
-    yes_ask_dollars: '0.50',
-    no_bid_dollars: '0.50',
-    no_ask_dollars: '0.50',
-  });
-  const baseLeg = (x: any) => ({
-    exactWording: null,
-    teamsOrPlayer: [],
-    pickedTeamOrPlayer: null,
-    league: null,
-    market: null,
-    stat: null,
-    period: null,
-    line: null,
-    overUnder: null,
-    side: null,
-    eventDate: null,
-    symbol: null,
-    ...x,
-  });
-
   // Cursor pagination: game on page 2 of KXNCAAMBGAME is found!
   clearKalshiSearchCache();
   const pagedReq = (async (u: any) => {
@@ -1430,34 +1464,6 @@ test('college whole-school matching, cursor pagination, league isolation, strict
   assert.equal(pwhl.matchQuality, 'none');
 
   // Blocking 4: AI wrong side, wrong year, decimal strike mismatch, and line with market=null
-  const mkAiWorld = (games: any, events: any, ai: any) => {
-    clearKalshiSearchCache();
-    const request = (async (u: any) => {
-      const url = new URL(String(u));
-      if (url.hostname === 'ai.local')
-        return Response.json({
-          status: 'completed',
-          output: [
-            { type: 'message', content: [{ type: 'output_text', text: JSON.stringify(ai) }] },
-          ],
-        });
-      const s = url.searchParams.get('series_ticker');
-      if (url.pathname.endsWith('/events') && s) return Response.json({ events: games[s] ?? [] });
-      const id = decodeURIComponent(url.pathname.split('/').pop()!);
-      if (events[id])
-        return Response.json({
-          event: { title: id, series_ticker: id.split('-')[0] },
-          markets: events[id],
-        });
-      return new Response('{}', { status: 404 });
-    }) as typeof fetch;
-    return {
-      kalshiApiUrl: 'http://k/v2',
-      kalshiSearchUrl: '',
-      request,
-      openai: { apiKey: 'x', apiUrl: 'http://ai.local/r', request },
-    };
-  };
   const ng = {
     KXNFLGAME: [
       {
@@ -1765,4 +1771,474 @@ test('college whole-school matching, cursor pagination, league isolation, strict
   );
   assert.equal(dupTicketHoldings[0].selected, false);
   assert.ok(dupTicketHoldings[0].warnings.some((w) => /more than one open ticket/.test(w)));
+});
+
+test('Kalshi/Robinhood slips with YES/NO side map directly to the named contract and side', async () => {
+  const G = '27JAN10WASJAC';
+  const WJ = `KXNFLSPREAD-${G}`;
+  const TT = `KXNFLTOTAL-${G}`;
+  const teamTot = `KXNFLTEAMTOTAL-${G}`;
+  const pts = `KXNBAPTS-27JAN10ATLNYK`;
+  const ng = {
+    KXNFLGAME: [[`KXNFLGAME-${G}`, 'Washington vs Jacksonville', '']],
+    KXNBAGAME: [['KXNBAGAME-27JAN10ATLNYK', 'Atlanta vs New York', '']],
+  };
+  const evs = {
+    [WJ]: [
+      mkMkt(WJ, 'JAC8', 'Jacksonville wins by over 7.5 points?', 7.5, {
+        football_team: 'Jacksonville',
+      }),
+      mkMkt(WJ, 'WAS8', 'Washington wins by over 7.5 points?', 7.5, {
+        football_team: 'Washington',
+      }),
+    ],
+    [TT]: [mkMkt(TT, '45', 'Over 44.5 points scored?', 44.5)],
+    [teamTot]: [
+      mkMkt(teamTot, 'JAC25', 'Jacksonville over 24.5 points?', 24.5, {
+        football_team: 'Jacksonville',
+      }),
+    ],
+    [pts]: [mkMkt(pts, 'ATLTRAE-20', 'Trae Young: 20+ points', 20, { player: 'Trae Young' })],
+  };
+  const deps = mkAiWorld(ng, evs, null);
+  const base = {
+    league: 'NFL',
+    teamsOrPlayer: ['Washington', 'Jacksonville'],
+    eventDate: '2027-01-10',
+  };
+
+  const totalNo = await matchKalshiLeg(
+    baseLeg({
+      ...base,
+      market: 'total',
+      line: 44.5,
+      overUnder: 'over',
+      side: 'no',
+      exactWording: 'Over 44.5 points scored?',
+    }),
+    deps,
+  );
+  assert.equal(totalNo.matchQuality, 'exact');
+  assert.equal(totalNo.ticker, `${TT}-45`);
+  assert.equal(totalNo.outcome, 'no');
+
+  const spreadNoNeg = await matchKalshiLeg(
+    baseLeg({
+      ...base,
+      market: 'spread',
+      pickedTeamOrPlayer: 'Jacksonville',
+      line: -7.5,
+      side: 'no',
+      exactWording: 'Jacksonville wins by over 7.5 points?',
+    }),
+    deps,
+  );
+  assert.equal(spreadNoNeg.matchQuality, 'exact');
+  assert.equal(spreadNoNeg.ticker, `${WJ}-JAC8`);
+  assert.equal(spreadNoNeg.outcome, 'no');
+
+  const spreadYesPos = await matchKalshiLeg(
+    baseLeg({
+      ...base,
+      market: 'spread',
+      pickedTeamOrPlayer: 'Jacksonville',
+      line: 7.5,
+      side: 'yes',
+      exactWording: 'Jacksonville wins by over 7.5 points?',
+    }),
+    deps,
+  );
+  assert.equal(spreadYesPos.matchQuality, 'exact');
+  assert.equal(spreadYesPos.ticker, `${WJ}-JAC8`);
+  assert.equal(spreadYesPos.outcome, 'yes');
+
+  const spreadNoPos = await matchKalshiLeg(
+    baseLeg({
+      ...base,
+      market: 'spread',
+      pickedTeamOrPlayer: 'Jacksonville',
+      line: 7.5,
+      side: 'no',
+      exactWording: 'Jacksonville wins by over 7.5 points?',
+    }),
+    deps,
+  );
+  assert.equal(spreadNoPos.matchQuality, 'exact');
+  assert.equal(spreadNoPos.ticker, `${WJ}-JAC8`);
+  assert.equal(spreadNoPos.outcome, 'no');
+
+  const teamTotNo = await matchKalshiLeg(
+    baseLeg({
+      ...base,
+      market: 'team_total',
+      pickedTeamOrPlayer: 'Jacksonville',
+      line: 24.5,
+      overUnder: 'over',
+      side: 'no',
+      exactWording: 'Jacksonville over 24.5 points?',
+    }),
+    deps,
+  );
+  assert.equal(teamTotNo.matchQuality, 'exact');
+  assert.equal(teamTotNo.ticker, `${teamTot}-JAC25`);
+  assert.equal(teamTotNo.outcome, 'no');
+
+  const propNo = await matchKalshiLeg(
+    baseLeg({
+      league: 'NBA',
+      teamsOrPlayer: ['Atlanta', 'New York', 'Trae Young'],
+      pickedTeamOrPlayer: 'Trae Young',
+      market: 'player_stat',
+      stat: 'points',
+      line: 20,
+      overUnder: 'over',
+      side: 'no',
+      eventDate: '2027-01-10',
+      exactWording: 'Trae Young: 20+ points',
+    }),
+    deps,
+  );
+  assert.equal(propNo.matchQuality, 'exact');
+  assert.equal(propNo.ticker, `${pts}-ATLTRAE-20`);
+  assert.equal(propNo.outcome, 'no');
+});
+
+test('futures AI picks reject wrong month, shorthand number mismatch, and missing year ambiguity', async () => {
+  const fedEvents = {
+    KXFEDDECISION: [
+      ['KXFEDDECISION-27JAN', 'Fed decision in Jan 2027?', ''],
+      ['KXFEDDECISION-27MAR', 'Fed decision in Mar 2027?', ''],
+    ],
+  };
+  const fedMarkets = {
+    'KXFEDDECISION-27JAN': [
+      mkMkt('KXFEDDECISION-27JAN', 'H25', 'Will the Fed hike 25bps in January 2027?', null),
+    ],
+    'KXFEDDECISION-27MAR': [
+      mkMkt('KXFEDDECISION-27MAR', 'H25', 'Will the Fed hike 25bps in March 2027?', null),
+    ],
+  };
+
+  // Wrong month -> rejected (none).
+  const wrongMonth = await matchKalshiLeg(
+    baseLeg({
+      market: 'economics',
+      side: 'yes',
+      pickedTeamOrPlayer: 'Hike 25bps',
+      exactWording: 'Fed decision in Mar 2027? — Hike 25bps',
+    }),
+    mkAiWorld(fedEvents, fedMarkets, { ticker: 'KXFEDDECISION-27JAN-H25', outcome: 'yes' }),
+  );
+  assert.equal(wrongMonth.matchQuality, 'none');
+
+  // Right month, option, year, number -> exact.
+  const rightMonth = await matchKalshiLeg(
+    baseLeg({
+      market: 'economics',
+      side: 'yes',
+      pickedTeamOrPlayer: 'Hike 25bps',
+      exactWording: 'Fed decision in Jan 2027? — Hike 25bps',
+    }),
+    mkAiWorld(fedEvents, fedMarkets, { ticker: 'KXFEDDECISION-27JAN-H25', outcome: 'yes' }),
+  );
+  assert.equal(rightMonth.matchQuality, 'exact');
+  assert.equal(rightMonth.ticker, 'KXFEDDECISION-27JAN-H25');
+
+  // $100k shorthand vs 150000 -> never exact.
+  const btc = await matchKalshiLeg(
+    baseLeg({
+      market: 'crypto_price',
+      side: 'yes',
+      exactWording: 'Bitcoin above $100k in 2027',
+    }),
+    mkAiWorld(
+      { KXBTCMAXY: [['KXBTCMAXY-27DEC31', 'How high will Bitcoin get in 2027?', '']] },
+      {
+        'KXBTCMAXY-27DEC31': [
+          mkMkt('KXBTCMAXY-27DEC31', '100000', 'Will Bitcoin be above $100000 in 2027?', 100000),
+          mkMkt('KXBTCMAXY-27DEC31', '150000', 'Will Bitcoin be above $150000 in 2027?', 150000),
+        ],
+      },
+      { ticker: 'KXBTCMAXY-27DEC31-150000', outcome: 'yes' },
+    ),
+  );
+  assert.equal(btc.matchQuality, 'check');
+
+  // Missing year when both 2027 and 2028 Super Bowl events are open -> check (never exact).
+  const sb = await matchKalshiLeg(
+    baseLeg({
+      market: 'future',
+      league: 'NFL',
+      pickedTeamOrPlayer: 'Kansas City Chiefs',
+      exactWording: 'Kansas City Chiefs to win the Super Bowl',
+    }),
+    mkAiWorld(
+      {
+        KXSB: [
+          ['KXSB-27', 'Super Bowl 2027', ''],
+          ['KXSB-28', 'Super Bowl 2028', ''],
+        ],
+      },
+      {
+        'KXSB-27': [mkMkt('KXSB-27', 'KC', 'Will Kansas City win the 2027 Super Bowl?', null)],
+        'KXSB-28': [mkMkt('KXSB-28', 'KC', 'Will Kansas City win the 2028 Super Bowl?', null)],
+      },
+      { ticker: 'KXSB-28-KC', outcome: 'yes' },
+    ),
+  );
+  assert.equal(sb.matchQuality, 'check');
+});
+
+test('college and EPL moneylines match deterministically with real title and yes_sub_title shapes', async () => {
+  const realMarket = (ev: string, suf: string, title: string, yesSub: string) => ({
+    ticker: `${ev}-${suf}`,
+    title,
+    yes_sub_title: yesSub,
+    status: 'active',
+    yes_bid_dollars: '0.54',
+    yes_ask_dollars: '0.56',
+    no_bid_dollars: '0.44',
+    no_ask_dollars: '0.46',
+  });
+  let aiCalled = 0;
+  const deps = {
+    ...mkAiWorld(
+      {
+        KXNCAAMBGAME: [['KXNCAAMBGAME-27JAN02MRSTIONA', 'Marist vs Iona', '']],
+        KXEPLGAME: [['KXEPLGAME-27JAN02ARSCHE', 'Arsenal vs Chelsea', '']],
+      },
+      {
+        'KXNCAAMBGAME-27JAN02MRSTIONA': [
+          realMarket('KXNCAAMBGAME-27JAN02MRSTIONA', 'MRST', 'Marist wins', 'Marist'),
+          realMarket('KXNCAAMBGAME-27JAN02MRSTIONA', 'IONA', 'Iona wins', 'Iona'),
+        ],
+        'KXEPLGAME-27JAN02ARSCHE': [
+          realMarket('KXEPLGAME-27JAN02ARSCHE', 'ARS', 'Arsenal wins', 'Arsenal'),
+          realMarket('KXEPLGAME-27JAN02ARSCHE', 'CHE', 'Chelsea wins', 'Chelsea'),
+        ],
+      },
+      null,
+    ),
+  };
+  const origReq = deps.request;
+  deps.request = (async (u: any, init: any) => {
+    if (String(u).includes('ai.local')) aiCalled++;
+    return origReq(u, init);
+  }) as typeof fetch;
+  deps.openai = { ...deps.openai, request: deps.request };
+
+  const college = await matchKalshiLeg(
+    baseLeg({
+      league: 'NCAAMB',
+      market: 'winner',
+      teamsOrPlayer: ['Marist', 'Iona'],
+      pickedTeamOrPlayer: 'Marist',
+      eventDate: '2027-01-02',
+    }),
+    deps,
+  );
+  assert.equal(college.matchQuality, 'exact');
+  assert.equal(college.ticker, 'KXNCAAMBGAME-27JAN02MRSTIONA-MRST');
+  assert.equal(college.outcome, 'yes');
+
+  const epl = await matchKalshiLeg(
+    baseLeg({
+      league: 'EPL',
+      market: 'winner',
+      teamsOrPlayer: ['Arsenal', 'Chelsea'],
+      pickedTeamOrPlayer: 'Arsenal',
+      eventDate: '2027-01-02',
+    }),
+    deps,
+  );
+  assert.equal(epl.matchQuality, 'exact');
+  assert.equal(epl.ticker, 'KXEPLGAME-27JAN02ARSCHE-ARS');
+  assert.equal(epl.outcome, 'yes');
+  assert.equal(aiCalled, 0);
+});
+
+test('failed or partial Kalshi responses are never cached and surface reachability warnings', async () => {
+  clearKalshiSearchCache();
+  const E = 'KXNFLGAME-27JAN10WASJAC';
+  let failMode: '429' | 'ok' | 'page2fail' = '429';
+  const request = (async (u: string | URL) => {
+    const url = new URL(String(u));
+    if (failMode === '429') return new Response('{}', { status: 429 });
+    if (url.searchParams.get('series_ticker') === 'KXNFLGAME') {
+      if (failMode === 'page2fail') {
+        if (url.searchParams.get('cursor') === 'p2') return new Response('{}', { status: 500 });
+        return Response.json({
+          events: [{ event_ticker: E, title: 'Washington vs Jacksonville' }],
+          cursor: 'p2',
+        });
+      }
+      return Response.json({
+        events: [{ event_ticker: E, title: 'Washington vs Jacksonville' }],
+      });
+    }
+    if (url.pathname.endsWith(E)) {
+      return Response.json({
+        event: { title: 'Washington vs Jacksonville', series_ticker: 'KXNFLGAME' },
+        markets: [mkMkt(E, 'JAC', 'Jacksonville wins', null)],
+      });
+    }
+    return Response.json({});
+  }) as unknown as typeof fetch;
+
+  const leg = baseLeg({
+    league: 'NFL',
+    market: 'winner',
+    teamsOrPlayer: ['Washington', 'Jacksonville'],
+    pickedTeamOrPlayer: 'Jacksonville',
+    eventDate: '2027-01-10',
+  });
+  const deps = { kalshiApiUrl: 'http://k/v2', kalshiSearchUrl: '', request };
+
+  // 1. Both attempts return 429 -> 0 candidates, card warns Kalshi could not be reached, NOT cached.
+  const cardsFail = await buildReviewCards(
+    [
+      {
+        ...leg,
+        app: 'DraftKings',
+        action: 'buy',
+        type: 'sports_bet',
+        optionExpiry: null,
+        optionStrike: null,
+        optionType: null,
+        stake: 50,
+        odds: -110,
+        payout: 95.45,
+        toWin: null,
+        quantity: null,
+        price: null,
+        fee: 0,
+        time: '2027-01-01T12:00:00Z',
+        status: 'open',
+        bonusBet: false,
+        legs: [],
+      },
+    ],
+    { ownEvents: [], holdings: [], alpacaConfigured: true },
+    deps,
+  );
+  assert.equal(cardsFail[0].matchQuality, 'none');
+  assert.ok(cardsFail[0].warnings.some((w) => /Could not reach Kalshi/.test(w)));
+
+  // 2. Kalshi recovers -> same bet immediately finds the contract (cache was not poisoned).
+  failMode = 'ok';
+  const recovered = await findKalshiCandidates(leg, deps);
+  assert.equal(recovered.length, 1);
+
+  // 3. Failed page 2 -> partial list is not cached and never returns exact.
+  clearKalshiSearchCache();
+  failMode = 'page2fail';
+  const partialCards = await buildReviewCards(
+    [
+      {
+        ...leg,
+        app: 'DraftKings',
+        action: 'buy',
+        type: 'sports_bet',
+        optionExpiry: null,
+        optionStrike: null,
+        optionType: null,
+        stake: 50,
+        odds: -110,
+        payout: 95.45,
+        toWin: null,
+        quantity: null,
+        price: null,
+        fee: 0,
+        time: '2027-01-01T12:00:00Z',
+        status: 'open',
+        bonusBet: false,
+        legs: [],
+      },
+    ],
+    { ownEvents: [], holdings: [], alpacaConfigured: true },
+    deps,
+  );
+  assert.equal(partialCards[0].matchQuality, 'check');
+  assert.equal(partialCards[0].selected, false);
+  assert.ok(partialCards[0].warnings.some((w) => /partial game list/.test(w)));
+});
+
+test('neighbor-day date requires both teams for exact; one team downgrades to check with dates', async () => {
+  const deps = mkAiWorld(
+    { KXNBAGAME: [['KXNBAGAME-27JAN03LALPHX', 'Los Angeles L vs Phoenix', '']] },
+    {
+      'KXNBASPREAD-27JAN03LALPHX': [
+        mkMkt('KXNBASPREAD-27JAN03LALPHX', 'LAL4', 'Los Angeles L wins by over 3.5 points?', 3.5, {
+          team: 'Los Angeles L',
+        }),
+      ],
+    },
+    null,
+  );
+  const oneTeamCards = await buildReviewCards(
+    [
+      {
+        ...baseLeg({
+          market: 'spread',
+          league: 'NBA',
+          teamsOrPlayer: ['Los Angeles Lakers'],
+          pickedTeamOrPlayer: 'Los Angeles Lakers',
+          line: -3.5,
+          eventDate: '2027-01-02',
+        }),
+        app: 'DraftKings',
+        action: 'buy',
+        type: 'sports_bet',
+        optionExpiry: null,
+        optionStrike: null,
+        optionType: null,
+        stake: 50,
+        odds: -110,
+        payout: 95.45,
+        toWin: null,
+        quantity: null,
+        price: null,
+        fee: 0,
+        time: '2027-01-02T12:00:00Z',
+        status: 'open',
+        bonusBet: false,
+        legs: [],
+      },
+    ],
+    { ownEvents: [], holdings: [], alpacaConfigured: true },
+    deps,
+  );
+  assert.equal(oneTeamCards[0].matchQuality, 'check');
+  assert.equal(oneTeamCards[0].selected, false);
+  assert.ok(
+    oneTeamCards[0].warnings.some((w) => w.includes('2027-01-02') && w.includes('2027-01-03')),
+  );
+
+  // With both teams present on a UTC neighbor-day game, exact still holds.
+  const twoTeams = await matchKalshiLeg(
+    baseLeg({
+      market: 'spread',
+      league: 'NBA',
+      teamsOrPlayer: ['Los Angeles Lakers', 'Phoenix Suns'],
+      pickedTeamOrPlayer: 'Los Angeles Lakers',
+      line: -3.5,
+      eventDate: '2027-01-02',
+    }),
+    deps,
+  );
+  assert.equal(twoTeams.matchQuality, 'exact');
+  assert.equal(twoTeams.ticker, 'KXNBASPREAD-27JAN03LALPHX-LAL4');
+});
+
+test('normalizeLeague accepts qualified pro league names while keeping women/college/non-major isolated', () => {
+  assert.equal(normalizeLeague('NFL Playoffs'), 'nfl');
+  assert.equal(normalizeLeague('NFL Football'), 'nfl');
+  assert.equal(normalizeLeague('National Football League'), 'nfl');
+  assert.equal(normalizeLeague('NBA Regular Season'), 'nba');
+  assert.equal(normalizeLeague('NHL Stanley Cup Playoffs'), 'nhl');
+  assert.equal(normalizeLeague('MLB Spring Training'), 'mlb');
+  assert.equal(normalizeLeague("NCAA Women's Basketball"), 'ncaawb');
+  assert.equal(normalizeLeague('PWHL'), null);
+  assert.equal(normalizeLeague('NCAA Hockey'), null);
+  assert.equal(normalizeLeague('College Baseball'), null);
 });
