@@ -8,7 +8,7 @@ import { extractTradesFromImages, type ExtractedTrade } from '../server/screensh
 import { payoutFitsOdds, readUnits } from '../server/screenshot-amounts.ts';
 import { buildReviewCards } from '../server/screenshot-matcher.ts';
 import { parseExtractedTime } from '../server/screenshot-time.ts';
-import { readWording } from '../server/screenshot-wording.ts';
+import { hasSecondCondition, readWording, unknownWords } from '../server/screenshot-wording.ts';
 import { entryText } from '../src/entry-text.ts';
 import { leg, mkAiWorld, mkMkt, trade } from './screenshot-helpers.ts';
 
@@ -711,7 +711,12 @@ test('an unknown time zone leaves the time open', () => {
   const missing = { executedAt: null, executedLocal: null };
   for (const zone of ['AKST', 'BST', 'AT', 'HST', 'Alaska time', '(IST)'])
     assert.deepEqual(parseExtractedTime(`Jan 1, 2027 9:12 AM ${zone}`), missing, zone);
-  for (const s of ['9:12 AM on Fri, Jan 1, 2027', '9:12 AM local time, 1/1/2027'])
+  assert.deepEqual(parseExtractedTime('BST Jan 1, 2027 9:12 AM'), missing);
+  for (const s of [
+    'SAT, JAN 1, 2027 9:12 AM',
+    '9:12 AM on Fri, Jan 1, 2027',
+    '9:12 AM local time, 1/1/2027',
+  ])
     assert.equal(parseExtractedTime(s).executedLocal, '2027-01-01T09:12', s);
 });
 
@@ -753,4 +758,122 @@ test('a period printed only beside the matchup is not the full game', async () =
       game: 'WAS @ JAX - 2nd Quarter',
     }),
   );
+});
+
+test('a pick that joins a second condition is not followed by only one part', async () => {
+  const dallas = 'Dallas vs Houston';
+  const avery = {
+    market: 'player_stat',
+    stat: 'Points',
+    pickedTeamOrPlayer: 'Avery Stone',
+    overUnder: 'over',
+    line: 24.5,
+    game: dallas,
+  } as const;
+  const jaguars = { pickedTeamOrPlayer: 'Jacksonville Jaguars', game } as const;
+  const winner = { ...jaguars, market: 'winner' } as const;
+  const spread = { ...jaguars, market: 'spread', line: -3.5 } as const;
+  const total = { ...jaxTotal, line: 45.5, game } as const;
+  const check = async (over: Partial<ExtractedTrade>, selected: boolean) => {
+    const card = await readNow({ ...bet, ...over });
+    const label = `${over.exactWording}: ${card.matchQuality} ${card.matchWarnings}`;
+    assert.ok(card.instrument, label);
+    assert.deepEqual(
+      [card.matchQuality, card.selected],
+      selected ? ['exact', true] : ['check', false],
+      label,
+    );
+  };
+  for (const over of [
+    { ...winner, exactWording: 'Jacksonville Jaguars & Over 45.5' },
+    { ...winner, exactWording: 'Jacksonville Jaguars', stat: 'Moneyline / Total Points' },
+    { ...winner, exactWording: 'Jacksonville Jaguars to win, over 45.5 points' },
+    { ...winner, exactWording: 'Jacksonville Jaguars or Washington Commanders' },
+    { ...spread, exactWording: 'Jacksonville Jaguars -3.5 & Over 45.5' },
+    { ...spread, exactWording: 'Jacksonville Jaguars -3.5 Over 3.5' },
+    { ...total, exactWording: 'Over 45.5 & Jacksonville Jaguars' },
+    { ...total, exactWording: 'Over 45.5, Jacksonville Jaguars' },
+    { ...total, exactWording: 'Over 45.5 Under 60.5' },
+    { ...avery, exactWording: 'Avery Stone 25+ Points & HOU Rockets to Win' },
+    { ...avery, exactWording: 'Avery Stone 25+ Points, HOU Rockets Moneyline' },
+    { ...avery, exactWording: 'Avery Stone & Marcus Hale Over 24.5 Points' },
+    { ...avery, exactWording: 'Avery Stone, Marcus Hale Over 24.5 Points' },
+    { ...avery, exactWording: 'Avery Stone 25+ Points & 5+ Rebounds' },
+    { ...avery, exactWording: 'Avery Stone 25+ Points & 25+ Rebounds' },
+    { ...avery, exactWording: 'Avery Stone Over 24.5 Points + Rebounds' },
+    { ...avery, exactWording: 'Avery Stone Over 24.5 Points Rebounds' },
+  ] as Partial<ExtractedTrade>[])
+    await check(over, false);
+  const players = ['Avery Stone', 'Marcus Hale'];
+  const two = { ...avery, game: null, teamsOrPlayer: players, league: 'NBA' };
+  const both = leg({ ...two, exactWording: `${players.join(', ')} Over 24.5 Points` });
+  assert.deepEqual(unknownWords(readWording(both, false)), ['marcus', 'hale']);
+  for (const second of ['over 45.5 points scored', 'Washington over 7.5 points'])
+    isUnticked(
+      await readNow({
+        ...kalshi,
+        exactWording: `Jacksonville wins by over 7.5 points and ${second}`,
+      }),
+      second,
+    );
+
+  for (const over of [
+    { ...winner, exactWording: 'Jacksonville Jaguars Moneyline (-110)' },
+    {
+      ...winner,
+      exactWording: 'WAS Commanders (4-12) @ JAX Jaguars (12-4) — Jaguars, Sat, Jan 2, 4:30 PM ET',
+    },
+    { ...spread, exactWording: 'Jacksonville Jaguars −3.5 −110 Spread' },
+    { ...total, exactWording: 'Over 45.5 Total Points O/U' },
+    {
+      ...total,
+      exactWording: 'Over/Under — Over 45.5, Washington Commanders @ Jacksonville Jaguars',
+    },
+    { ...avery, exactWording: 'Avery Stone (HOU) 25+ Points' },
+    { ...avery, exactWording: 'A. Stone Over 24.5 Points O/U', pickedTeamOrPlayer: 'Avery Stone' },
+  ] as Partial<ExtractedTrade>[])
+    await check(over, true);
+  const title = 'Washington at Jacksonville: Spread — Jacksonville wins by over 7.5 points?';
+  assert.equal((await readNow({ ...kalshi, exactWording: title })).selected, true);
+
+  const joined = (over: Parameters<typeof leg>[0]) =>
+    hasSecondCondition(readWording(leg(over), false));
+  for (const stat of [
+    'PTS + REB + AST',
+    'Points, Rebounds & Assists',
+    'Points and Rebounds',
+    '3-Pointers Made',
+    null,
+  ])
+    assert.equal(
+      joined({
+        ...avery,
+        stat,
+        exactWording: `Avery Stone Over 24.5 ${stat ?? 'Points + Assists'}`,
+      }),
+      false,
+      `${stat}`,
+    );
+  const receiver = { ...avery, pickedTeamOrPlayer: 'Amon-Ra St. Brown', stat: 'Receptions' };
+  assert.equal(
+    joined({ ...receiver, line: 6.5, exactWording: 'Amon-Ra St. Brown 7+ Receptions' }),
+    false,
+  );
+  const college = {
+    market: 'winner',
+    teamsOrPlayer: ['Texas A&M Aggies', 'William & Mary Tribe'],
+  } as const;
+  for (const pickedTeamOrPlayer of college.teamsOrPlayer)
+    assert.equal(
+      joined({
+        ...college,
+        teamsOrPlayer: [...college.teamsOrPlayer],
+        pickedTeamOrPlayer,
+        exactWording: `${pickedTeamOrPlayer} Moneyline`,
+      }),
+      false,
+    );
+  assert.equal(joined({ ...winner, exactWording: 'Jaguars 1st Half 2nd Half' }), true);
+  const even = { ...total, line: 44, exactWording: 'Under 44 Total', overUnder: 'under' } as const;
+  assert.equal(joined(even), false);
 });

@@ -35,7 +35,12 @@ import {
 import { isCancelled, isCashedOut, isDecided, readOrder, readSide } from './screenshot-evidence.ts';
 import { payoutFitsOdds, readUnits } from './screenshot-amounts.ts';
 import { parseExtractedTime, readDate } from './screenshot-time.ts';
-import { headerPeriod, readWording, unknownWords } from './screenshot-wording.ts';
+import {
+  hasSecondCondition,
+  headerPeriod,
+  readWording,
+  unknownWords,
+} from './screenshot-wording.ts';
 
 export type LineChoice = {
   main: KalshiCandidate;
@@ -668,12 +673,16 @@ export async function matchKalshiLegs(
         const unknown = unknownWords(leg);
         const period = headerPeriod(leg);
         if (period) unknown.push(period);
-        if (unknown.length) choice.matchQuality = 'check';
+        const isJoined = hasSecondCondition(leg);
+        if (unknown.length || isJoined) choice.matchQuality = 'check';
         results[index] = contractResult(bet, choice, outcome, results[index].alternatives);
         if (isContract && !sideCertain)
           results[index].warningNote ??= leg.sideWords
             ? `The screenshot says "${leg.sideWords}". Check whether this is YES or NO.`
             : 'The screenshot does not show whether this is YES or NO. Choose the contract and side.';
+        if (isJoined)
+          results[index].warningNote ??=
+            'The screenshot shows more than this one bet. Check that the contract covers all of it.';
         if (unknown.length)
           results[index].warningNote ??=
             `The screenshot also says "${unknown.join(' ')}". Check that this is the same bet.`;

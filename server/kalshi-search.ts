@@ -1422,8 +1422,24 @@ const STAT_EXACT_MAP: Record<string, Record<string, string>> = {
   },
 };
 
-export const knownStat = (stat: string) =>
-  Object.values(STAT_EXACT_MAP).some((table) => !!table[normalizeStatKey(stat)]);
+/** The Kalshi series of a stat, over all leagues. */
+const seriesOf = (stat: string | null) =>
+  Object.values(STAT_EXACT_MAP)
+    .map((table) => table[normalizeStatKey(stat ?? '')])
+    .filter(Boolean);
+
+export const knownStat = (stat: string) => seriesOf(stat).length > 0;
+
+/** Whether two stats on a slip ("PTS + REB", "Points & Rebounds") are the same known one. */
+export const isSameStat = (a: string, b: string | null) =>
+  knownStat(a) && seriesOf(a).join() === seriesOf(b).join();
+
+/** Every word that names a stat. */
+export const STAT_WORDS = new Set(
+  Object.values(STAT_EXACT_MAP)
+    .flatMap((table) => Object.keys(table))
+    .flatMap((stat) => stat.match(/\b[a-z]{2,}\b/g) ?? []),
+);
 
 function normalizeStatKey(raw: string): string {
   return raw

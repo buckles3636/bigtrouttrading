@@ -1,4 +1,5 @@
 import {
+  isSameStat,
   knownStat,
   normalizeLeague,
   nameWords,
@@ -6,6 +7,7 @@ import {
   parsePeriod,
   resolveTeams,
   splitGameSides,
+  STAT_WORDS,
   textMatchesName,
 } from './kalshi-search.ts';
 import type { ExtractedLeg, MarketKind } from './screenshot-ai.ts';
@@ -20,7 +22,9 @@ const LEAGUE_NAME =
 const PERIOD_NAME =
   /\b(?:1st|2nd|3rd|4th|first|second|third|fourth)\s+(?:half|quarter|period)\b|\bfirst\s+5\b(?:\s+innings)?/i;
 const ALL_PERIODS = new RegExp(PERIOD_NAME.source, 'gi');
+const MONTH = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*';
 const PERIOD_CODE = /\b(?:[12]H|[1-4]Q|[1-3]P)\b/;
+const ALL_PERIOD_CODES = new RegExp(PERIOD_CODE.source, 'g');
 const SEASON_BET =
   /super\s?bowl|champion|world series|stanley cup|\bcup\b|\bmvp\b|division|conference|playoffs?|season|award|title/i;
 
@@ -41,24 +45,110 @@ const GAME_BET_WORDS = new Set(
   jan feb mar apr may jun jul aug sep oct nov dec january february march april june july august
   september october november december sun mon tue wed thu fri sat sunday monday tuesday wednesday
   thursday friday saturday today tonight nfl nba wnba nhl mlb ncaa ncaaf ncaab ncaamb ncaawb college
-  pro professional football basketball hockey baseball men women s`.split(/\s+/),
+  pro professional football basketball hockey baseball men women
+  am pm et ct mt pt est cst mst pst edt cdt mdt pdt`.split(/\s+/),
 );
 
-/** Printed words that do not belong to an ordinary bet on this game. */
+const PLAYER_WORDS = new Set(
+  'player players prop props record records have has get gets made milestone milestones jr sr ii iii iv'.split(
+    ' ',
+  ),
+);
+
+/** What was printed about the bet itself, without the periods. */
+const printedBet = (leg: ExtractedLeg) =>
+  `${leg.exactWording ?? ''} — ${leg.stat ?? ''}`.replace(/−/g, '-').replace(ALL_PERIODS, ' ');
+
+/** Printed words that do not belong to an ordinary bet on this game or player. */
 export function unknownWords(leg: ExtractedLeg): string[] {
-  const isTotal = leg.market === 'total';
-  const printed = `${leg.exactWording ?? ''} ${leg.stat ?? ''}`.replace(ALL_PERIODS, ' ');
-  if (leg.market === 'player_stat')
-    return [...printed.matchAll(/\b(?:longest|first|last|most|fewest|race)\b/gi)]
-      .map((m) => m[0])
-      .filter((word) => !normText(leg.stat ?? '').includes(word.toLowerCase()));
-  const names = nameWords(
-    [...leg.teamsOrPlayer, ...(isTotal ? [] : [leg.pickedTeamOrPlayer ?? ''])],
-    leg.league,
-  );
-  return normText(printed)
+  const isPlayer = leg.market === 'player_stat';
+  const pick = leg.pickedTeamOrPlayer ?? '';
+  const teams = isPlayer
+    ? leg.teamsOrPlayer.filter((name) => resolveTeams(name, leg.league).length)
+    : leg.teamsOrPlayer;
+  const names = nameWords([...teams, ...(leg.market === 'total' ? [] : [pick])], leg.league);
+  const isKnown = (w: string) =>
+    GAME_BET_WORDS.has(w) ||
+    names.has(w) ||
+    // "K. Durant" may be printed as "Kevin Durant" as well.
+    (isPlayer && (PLAYER_WORDS.has(w) || STAT_WORDS.has(w) || names.has(w[0])));
+  // A player's team is often only a code: "Kevin Durant (HOU)".
+  return normText(printedBet(leg).replace(/\([A-Z]{2,3}\)/g, ' '))
     .split(' ')
-    .filter((w) => /[a-z]{2}/.test(w) && !GAME_BET_WORDS.has(w) && !names.has(w));
+    .filter((w) => /[a-z]{2}/.test(w) && !isKnown(w));
+}
+
+/** Numbers that are no line: odds, prices, counts, dates, times, records, ranks and team names. */
+const OTHER_NUMBERS = new RegExp(
+  [
+    String.raw`[+-]\d{3,}\b`,
+    String.raw`\$\s*[\d,.]+|[\d.]+\s*[¢%]`,
+    String.raw`\b\d+\s*(?=@|x\s|contracts?\b)`,
+    String.raw`\b${MONTH}\.?\s+\d{1,2}(?:st|nd|rd|th)?\b|\b\d{1,2}\s+${MONTH}\b`,
+    String.raw`\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b|\b20\d{2}\b`,
+    String.raw`\b\d{1,2}:\d{2}\b|\b\d{1,2}\s*[ap]\.?m\b`,
+    String.raw`\(\d+(?:-\d+)*\)|(?:#|\bno\.\s*)\d+|\b(?:week|game)\s+\d+`,
+    String.raw`\b\d{2}ers\b|\b(?:[12]H|[1-4]Q|[1-3]P|F5)\b`,
+  ].join('|'),
+  'gi',
+);
+const JOINED_NAMES = /\bA\s?&\s?[MT]\b|\bWilliam (?:&|and) Mary\b|\bO\/U\b|\bYes\/No\b/gi;
+const JOINER = /[&/]|\+(?!\d)|\band\b|\bor\b(?!\s+(?:more|less|fewer|higher|better)\b)/i;
+const STAT = `\\b(?:${[...STAT_WORDS].join('|')})\\b`;
+const STATS = new RegExp(`${STAT}(?:(?:\\s*(?:[+&/,]|\\band\\b)+)*\\s*${STAT})*`, 'gi');
+
+/** Words that belong to another kind of bet than this one. */
+const OTHER_MARKET: Partial<Record<MarketKind, RegExp>> = {
+  winner: /\b(?:over|under|less|fewer|least|totals?|spread|handicap|covers?)\b/i,
+  spread: /\b(?:over|under|less|fewer|least|totals?|moneyline|ml)\b/i,
+  total: /\b(?:wins?|winner|moneyline|ml|spread|handicap|covers?)\b/i,
+};
+OTHER_MARKET.team_total = OTHER_MARKET.player_stat = OTHER_MARKET.total;
+
+/**
+ * Whether the slip prints more than this one bet explains, such as "Jaguars & Over 30.5" read as the
+ * Jaguars to win. Following only one part would be another bet.
+ */
+export function hasSecondCondition(leg: ExtractedLeg): boolean {
+  const { market, stat } = leg;
+  let text = printedBet(leg)
+    .replace(/\b(?:3|three)[\s-]*pointers?\b|\b3\s?(?:-?pt|pm|s)\b/gi, 'threes')
+    .replace(OTHER_NUMBERS, ' ')
+    .replace(JOINED_NAMES, ' ')
+    .replace(/\bover\s*\/\s*under\b/gi, ' ');
+  if (market === 'spread') text = text.replace(/\bby\s+(?:over|more than|at least)\b/gi, 'by');
+  if (market && OTHER_MARKET[market]?.test(text)) return true;
+
+  const line = leg.line === null ? null : Math.abs(leg.line);
+  const isLine = (n: number) => line !== null && (n === line || (n % 1 === 0 && n === line + 0.5));
+  if ((text.match(/\d+(?:\.\d+)?|\.\d+/g) ?? []).some((n) => !isLine(Number(n)))) return true;
+
+  const words = leg.exactWording ?? '';
+  const periods = [...words.matchAll(ALL_PERIODS), ...words.matchAll(ALL_PERIOD_CODES)];
+  if (new Set(periods.map((m) => parsePeriod(m[0]))).size > 1) return true;
+
+  if (market === 'player_stat') {
+    // "Amon-Ra St. Brown" is no stat.
+    const name = leg.pickedTeamOrPlayer ?? '';
+    if (!JOINER.test(name)) text = text.replaceAll(name, ' ');
+    const stats = text.match(STATS) ?? [];
+    const isOther = (found: string) =>
+      !isSameStat(found, stat) &&
+      (JOINER.test(found) ||
+        knownStat(found) ||
+        found.split(/\s+/).some((word) => knownStat(word) && !isSameStat(word, stat)));
+    if (stat ? stats.some(isOther) : new Set(stats).size > 1) return true;
+    text = text.replace(STATS, ' ');
+  }
+  if (JOINER.test(text.replace(/\d\s*\+/g, ' '))) return true;
+
+  // "Over 30.5, Jaguars": a game total names both teams or none.
+  if (market !== 'total' || leg.teamsOrPlayer.length !== 2) return false;
+  const [a, b] = leg.teamsOrPlayer.map((name) => nameWords([name], leg.league));
+  const printed = new Set(normText(words).split(' '));
+  const isNamed = (own: Set<string>, other: Set<string>) =>
+    [...own].some((w) => w.length > 1 && w !== 'no' && !other.has(w) && printed.has(w));
+  return isNamed(a, b) !== isNamed(b, a);
 }
 
 /** A period printed only beside the matchup: the one bet on, or how far a live game has come. */

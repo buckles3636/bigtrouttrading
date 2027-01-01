@@ -114,7 +114,9 @@ export function parseExtractedTime(raw: string | null): {
     offset = zoneOffset(wall - zoneOffset(wall, zone) * 60_000, zone);
   } else {
     // A word that is not part of a date may be a time zone this code does not know (AKST, BST).
-    if ((after.match(/[a-z]+/gi) ?? []).some((word) => !DATE_WORD.test(word))) return missing;
+    const before = s.slice(0, clock.index).match(/\b(?!OCT|SAT)[A-Z]{2,4}T\b/);
+    if (before || (after.match(/[a-z]+/gi) ?? []).some((word) => !DATE_WORD.test(word)))
+      return missing;
     return { executedAt: null, executedLocal: `${date}T${time}` };
   }
   const ms = wall - offset * 60_000;
