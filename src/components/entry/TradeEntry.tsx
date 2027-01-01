@@ -3,6 +3,7 @@ import Decimal from 'decimal.js';
 import { optionSymbol } from '../../../shared/instruments';
 import { kalshiShareLink, parseAmount, parsePrice, unitsFor } from '../../../shared/trade-entry';
 import { currency } from '../../format';
+import { ScreenshotEntry, type HandPrefill } from './ScreenshotEntry';
 import {
   attempt,
   cents,
@@ -122,6 +123,8 @@ type TradeFormProps = {
   cashTypes: [string, string][];
   /** Asks when a cash movement happened too. */
   timed?: boolean;
+  /** Optional initial values when switching from screenshot review to hand entry. */
+  prefill?: HandPrefill | null;
   submit: [idle: string, busy: string];
   footnote: string;
   onError: (message: string) => void;
@@ -140,12 +143,22 @@ export function TradeEntry({
   api,
   base,
   alpaca,
+  screenshotEnabled = false,
   holdings,
   marginLimit,
   onClose,
   onSaved,
-}: Common & { alpaca: boolean; holdings: Holding[]; marginLimit: string | null }) {
+}: Common & {
+  alpaca: boolean;
+  screenshotEnabled?: boolean;
+  holdings: Holding[];
+  marginLimit: string | null;
+}) {
   const [error, setError] = useState('');
+  const [entryMode, setEntryMode] = useState<'screenshot' | 'hand'>(
+    screenshotEnabled ? 'screenshot' : 'hand',
+  );
+  const [prefill, setPrefill] = useState<HandPrefill | null>(null);
   return (
     <EntryModal
       title="Put it on the tape."
@@ -153,22 +166,51 @@ export function TradeEntry({
       error={error}
       onClose={onClose}
     >
-      <TradeForm
-        api={api}
-        base={base}
-        alpaca={alpaca}
-        holdings={holdings}
-        cashTypes={cashTypes}
-        marginLimit={marginLimit}
-        marginOf="your total competition portfolio value"
-        submit={['Publish to the tape →', 'Publishing…']}
-        footnote="Published immediately under your name. Trades remain in the audit history."
-        onError={setError}
-        onEntry={async (entry) => {
-          await publish(api, base, entry);
-          await onSaved();
-        }}
-      />
+      {screenshotEnabled && (
+        <Choice
+          label="Entry method"
+          value={entryMode}
+          options={[
+            ['screenshot', 'From a screenshot'],
+            ['hand', 'By hand'],
+          ]}
+          onChange={(v) => {
+            setError('');
+            setEntryMode(v as 'screenshot' | 'hand');
+          }}
+        />
+      )}
+      {screenshotEnabled && entryMode === 'screenshot' ? (
+        <ScreenshotEntry
+          api={api}
+          onSaved={onSaved}
+          onError={setError}
+          onHandPrefill={(data) => {
+            setError('');
+            setPrefill(data);
+            setEntryMode('hand');
+          }}
+        />
+      ) : (
+        <TradeForm
+          key={prefill ? JSON.stringify(prefill) : 'hand'}
+          api={api}
+          base={base}
+          alpaca={alpaca}
+          holdings={holdings}
+          cashTypes={cashTypes}
+          marginLimit={marginLimit}
+          marginOf="your total competition portfolio value"
+          prefill={prefill}
+          submit={['Publish to the tape →', 'Publishing…']}
+          footnote="Published immediately under your name. Trades remain in the audit history."
+          onError={setError}
+          onEntry={async (entry) => {
+            await publish(api, base, entry);
+            await onSaved();
+          }}
+        />
+      )}
     </EntryModal>
   );
 }
@@ -185,12 +227,13 @@ export function TradeForm({
   marginOf,
   cashTypes,
   timed = false,
+  prefill,
   submit: [submitLabel, busyLabel],
   footnote,
   onError: setError,
   onEntry,
 }: TradeFormProps) {
-  const savedKind = recall(base + 'trout_kind'),
+  const savedKind = prefill?.kind || recall(base + 'trout_kind'),
     firstKind = kinds.some((k) => k[0] === savedKind) ? savedKind : 'prediction';
   const platformFor = (k: string) =>
     recall(base + 'trout_platform_' + k) ||
@@ -198,16 +241,21 @@ export function TradeForm({
   const [activity, setActivity] = useState('trade'),
     [kind, setKind] = useState(firstKind),
     [feed, setFeed] = useState(feedFor(firstKind, alpaca)),
-    [side, setSide] = useState('buy'),
-    [symbol, setSymbol] = useState(''),
+    [side, setSide] = useState<string>(prefill?.side || 'buy'),
+    [symbol, setSymbol] = useState(prefill?.symbol || ''),
     [outcome, setOutcome] = useState('yes');
-  const [price, setPrice] = useState(''),
-    [priceEdited, setPriceEdited] = useState(false),
+  const [price, setPrice] = useState(prefill?.price || ''),
+    [priceEdited, setPriceEdited] = useState(!!prefill?.price),
     [mode, setMode] = useState('units'),
-    [amount, setAmount] = useState(''),
-    [platform, setPlatform] = useState(platformFor(firstKind)),
+    [amount, setAmount] = useState(prefill?.quantity || ''),
+    [platform, setPlatform] = useState(prefill?.platform || platformFor(firstKind)),
     [extra, setExtra] = useState<Extra>({ time: localNow(), note: '' });
-  const [option, setOption] = useState({ expiry: '', strike: '', type: 'call', multiplier: '100' }),
+  const [option, setOption] = useState({
+      expiry: prefill?.optionExpiry || '',
+      strike: prefill?.optionStrike || '',
+      type: prefill?.optionType || 'call',
+      multiplier: '100',
+    }),
     [leverage, setLeverage] = useState('10'),
     [margin, setMargin] = useState(''),
     [products, setProducts] = useState<any[]>([]);

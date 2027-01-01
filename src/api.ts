@@ -2,7 +2,11 @@
 export function createApi(base: string, fetcher: typeof fetch = fetch) {
   let generation = 0;
   const responses = new Map<string, { etag: string; data: any }>();
-  return async function api(path: string, body?: unknown): Promise<any> {
+  return async function api(
+    path: string,
+    body?: unknown,
+    options?: { timeoutMs?: number },
+  ): Promise<any> {
     const write = body !== undefined;
     if (write) {
       generation++;
@@ -19,7 +23,7 @@ export function createApi(base: string, fetcher: typeof fetch = fetch) {
           method: write ? 'POST' : 'GET',
           headers,
           body: write ? JSON.stringify(body) : undefined,
-          signal: AbortSignal.timeout(15000),
+          signal: AbortSignal.timeout(options?.timeoutMs ?? 15000),
         });
         if (r.status === 304 && previous) return previous.data;
         const text = await r.text();

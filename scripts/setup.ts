@@ -31,6 +31,8 @@ GRANT SELECT(expires_at),DELETE ON sessions,password_resets,email_checks TO trou
 GRANT SELECT(at),DELETE ON mail_log TO trout_worker;
 GRANT SELECT,UPDATE(attempts,next_attempt_at),DELETE ON mail_outbox TO trout_worker;
 GRANT SELECT,UPDATE(stopped,last_success_at,last_error,last_error_at,auth_failures,auth_failed_at) ON mail_status TO trout_worker;
+GRANT SELECT,INSERT,UPDATE ON screenshot_usage TO trout_api;
+GRANT SELECT(day),DELETE ON screenshot_usage TO trout_worker;
 GRANT USAGE ON SEQUENCE snapshots_id_seq,quotes_id_seq TO trout_api,trout_worker;
 GRANT USAGE ON SEQUENCE mail_log_id_seq,admin_actions_id_seq,snapshot_rebuilds_id_seq TO trout_api;
 `;
