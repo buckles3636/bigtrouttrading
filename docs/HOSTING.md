@@ -64,6 +64,21 @@ MAIL_FROM=Big Trout <mail@example.com>
 
 URL-encode special characters in the username or password (for example `@` as `%40`). Only the `worker` container receives `SMTP_URL`.
 
+## Screenshot entry
+
+Optional. Without an OpenAI key, the screenshot tab is hidden and players enter trades by hand.
+
+1. Create an API key at [platform.openai.com/api-keys](https://platform.openai.com/api-keys).
+2. Add it to `.env` (or mount a secret file into the `api` container and set `OPENAI_API_KEY_FILE`):
+
+   ```env
+   OPENAI_API_KEY=sk-...
+   ```
+
+3. Run `./setup.sh` to apply.
+
+Screenshots are sent to OpenAI (`gpt-5.4-mini`) to be read and are never saved by Big Trout. Expect roughly a fraction of a cent per screenshot. Built-in limits cap usage at 20 reads per player per day (UTC) and 100 reads per day across the competition. Only the `api` container receives `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE`.
+
 ## First admin and password help
 
 The first `./setup.sh` creates `Pond Keeper`, an admin-only account that does not appear in standings, and prints a 24-hour link to choose its password. Open `#admin` after signing in.

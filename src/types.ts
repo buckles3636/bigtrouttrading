@@ -40,6 +40,7 @@ export type Portfolio = {
 export type Pond = {
   needsRulesAcceptance: boolean;
   alpacaConfigured: boolean;
+  screenshotEnabled?: boolean;
   me: Me;
   portfolios: Portfolio[];
   /** Only after the end. */

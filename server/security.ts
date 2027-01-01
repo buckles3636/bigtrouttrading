@@ -18,6 +18,7 @@ const consentRoutes = new Set([
   '/api/void-trade',
   '/api/marks',
   '/api/admin/entries',
+  '/api/screenshot-trades/read',
 ]);
 /** Routes that check a secret or can send mail. */
 const PASSWORD_ROUTES = new Set([
@@ -112,7 +113,11 @@ export async function installLimits(
     const me = await options.user(req);
     const identity = me ? `account:${me.id}` : `browser:${browser}`;
     const path = req.routeOptions.url || 'unknown';
-    const max = PASSWORD_ROUTES.has(path) ? 10 : path === '/api/resolve-kalshi' ? 20 : 120;
+    const max = PASSWORD_ROUTES.has(path)
+      ? 10
+      : path === '/api/resolve-kalshi' || path === '/api/screenshot-trades/read'
+        ? 20
+        : 120;
     if (!limits.take(`${path}:${identity}`, max))
       return reply
         .code(429)

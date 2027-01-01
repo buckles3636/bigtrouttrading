@@ -34,13 +34,14 @@ docker compose down -v && rm .env
 | --- | --- | --- |
 | Stocks, ETFs, options | [Alpaca](https://alpaca.markets) | Free account, needs a key |
 | Crypto and crypto futures | [Coinbase](https://www.coinbase.com) | None |
-| Kalshi bets | [Kalshi](https://kalshi.com) | None |
+| Kalshi and sportsbook bets | [Kalshi](https://kalshi.com) | None |
 
 For live stock prices, [create a free Alpaca account](https://app.alpaca.markets/signup), make an API key and add it to `.env` ([how](docs/HOSTING.md#stock-and-option-prices)). Without a key, everything else still works, but stocks and options have no live price: an admin reviews each position, and until then the player's total shows "Awaiting price".
 
 ## What it does
 
-- Tracks stocks, ETFs, options, crypto, crypto futures, Kalshi bets and custom assets.
+- Tracks stocks, ETFs, options, crypto, crypto futures, Kalshi bets, sportsbook bets, parlays and custom assets.
+- Reads trade and bet-slip screenshots into an editable review screen, matching bets to Kalshi and the existing feeds (optional, with an OpenAI key).
 - Updates prices every minute and settles finished Kalshi bets by itself.
 - Charts what each player has against what they put in.
 - Tops up a player who falls below a set amount, and counts that money against them.
@@ -59,6 +60,9 @@ For live stock prices, [create a free Alpaca account](https://app.alpaca.markets
   <tr>
     <td align="center"><img src="docs/images/admin-edit.webp" alt="Admin correction preview modal comparing a player's value, gain, and rank before and after an edit"><br><sub>Admin edit preview</sub></td>
     <td align="center"><img src="docs/images/phone.webp" alt="Mobile standings view on a 390 px screen showing ranked player cards and charts" width="145"><br><sub>Phone view</sub></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><img src="docs/images/screenshot-review.webp" alt="Screenshot review modal showing matched Kalshi contracts, closest-line notice, and editable amounts before posting" width="420"><br><sub>Screenshot review</sub></td>
   </tr>
 </table>
 

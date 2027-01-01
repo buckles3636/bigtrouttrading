@@ -101,7 +101,8 @@ CREATE TABLE IF NOT EXISTS admin_actions(id bigserial PRIMARY KEY,request_id uui
 CREATE TABLE IF NOT EXISTS snapshot_rebuilds(id bigserial PRIMARY KEY,user_id uuid NOT NULL REFERENCES users(id),since timestamptz NOT NULL);
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
 CREATE TABLE IF NOT EXISTS quotes(id bigserial PRIMARY KEY,instrument_id text NOT NULL,price numeric NOT NULL CHECK(price>=0),as_of timestamptz NOT NULL,source text NOT NULL,quality text NOT NULL,received_at timestamptz NOT NULL DEFAULT now());
-CREATE TABLE IF NOT EXISTS manual_marks(id uuid PRIMARY KEY,user_id uuid NOT NULL REFERENCES users(id),instrument_id text NOT NULL,price numeric NOT NULL,as_of timestamptz NOT NULL,evidence text NOT NULL,published_at timestamptz NOT NULL DEFAULT now());`);
+CREATE TABLE IF NOT EXISTS manual_marks(id uuid PRIMARY KEY,user_id uuid NOT NULL REFERENCES users(id),instrument_id text NOT NULL,price numeric NOT NULL,as_of timestamptz NOT NULL,evidence text NOT NULL,published_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS screenshot_usage(day date NOT NULL,user_id uuid NOT NULL REFERENCES users(id),attempts int NOT NULL DEFAULT 0,PRIMARY KEY(day,user_id));`);
     await client.query('COMMIT');
     inTx = false;
     // Rebuild any index left invalid by an interrupted concurrent build.

@@ -288,6 +288,7 @@ export function App() {
           api={api}
           base={base}
           alpaca={pond.alpacaConfigured}
+          screenshotEnabled={!!pond.screenshotEnabled}
           holdings={me?.holdings ?? []}
           marginLimit={me?.prizeValue ?? null}
           onClose={() => setShowEntry(false)}

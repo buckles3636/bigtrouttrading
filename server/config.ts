@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import Decimal from 'decimal.js';
 import { z } from 'zod';
 import type { CompetitionSettings } from '../shared/competition.ts';
@@ -82,6 +83,27 @@ const schema = z.object({
       .refine((v) => ['https:', 'http:'].includes(new URL(v).protocol), 'Use an http(s) URL')
       .default('https://external-api.kalshi.com/trade-api/v2'),
   ),
+  // Optional extra series search endpoint; empty disables it (feature works without it).
+  KALSHI_SEARCH_URL: optional(
+    z
+      .string()
+      .refine(
+        (v) =>
+          v === 'off' || (URL.canParse(v) && ['https:', 'http:'].includes(new URL(v).protocol)),
+        'Use an http(s) URL or off',
+      )
+      .default('https://api.elections.kalshi.com/v1/search/series'),
+  ),
+  OPENAI_API_KEY: text(''),
+  OPENAI_API_KEY_FILE: text(''),
+  // Test override for local OpenAI fixtures; production uses the OpenAI Responses API.
+  OPENAI_API_URL: optional(
+    z
+      .string()
+      .url()
+      .refine((v) => ['https:', 'http:'].includes(new URL(v).protocol), 'Use an http(s) URL')
+      .default('https://api.openai.com/v1/responses'),
+  ),
   MAIL_CONFIGURED: text('false'),
   SMTP_URL: optional(
     z
@@ -113,6 +135,15 @@ export function loadConfig(source: NodeJS.ProcessEnv) {
   if (!new Decimal(env.REBUY_BELOW).lt(env.STAKE))
     throw new Error('REBUY_BELOW must be less than STAKE');
 
+  let openaiKey = env.OPENAI_API_KEY.trim();
+  if (!openaiKey && env.OPENAI_API_KEY_FILE) {
+    try {
+      openaiKey = readFileSync(env.OPENAI_API_KEY_FILE, 'utf8').trim();
+    } catch {
+      throw new Error('Could not read OPENAI_API_KEY_FILE');
+    }
+  }
+
   const competition: CompetitionSettings = {
     start: env.COMPETITION_START,
     end: env.COMPETITION_END,
@@ -139,6 +170,13 @@ export function loadConfig(source: NodeJS.ProcessEnv) {
       optionFeed: env.ALPACA_OPTION_FEED,
     },
     kalshiApiUrl: env.KALSHI_API_URL.replace(/\/+$/, ''),
+    kalshiSearchUrl: env.KALSHI_SEARCH_URL === 'off' ? '' : env.KALSHI_SEARCH_URL,
+    openai: {
+      configured: !!openaiKey,
+      key: openaiKey,
+      apiUrl: env.OPENAI_API_URL,
+      model: 'gpt-5.4-mini-2026-03-17',
+    },
     /** Address of the site itself, ending in a slash. */
     siteUrl: new URL(sandbox ? '/dev/' : '/', env.APP_ORIGIN).href,
     // Only the worker holds the mail account; the web server is just told that there is one.

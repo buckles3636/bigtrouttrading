@@ -124,6 +124,7 @@ export function boardRoutes(app: FastifyInstance) {
       sandbox: config.sandbox,
       needsRulesAcceptance: !!me?.player && !hasConsent(me.rules_version),
       alpacaConfigured: me ? config.alpaca.configured : false,
+      screenshotEnabled: me?.player ? config.openai.configured : false,
       timezone: config.schedule.timezone,
       schedule: config.schedule,
       scoringStatus: 'Live standings',

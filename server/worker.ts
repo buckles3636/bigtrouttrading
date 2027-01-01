@@ -19,6 +19,7 @@ async function tick() {
   // Here and not in the mail loop, which does not run without a mail account.
   await db.query('DELETE FROM mail_outbox WHERE expires_at<now()');
   await db.query("DELETE FROM mail_log WHERE at<now()-interval '1 day'");
+  await db.query("DELETE FROM screenshot_usage WHERE day<(now() AT TIME ZONE 'UTC')::date - 35");
   const ended = Date.now() >= Date.parse(config.schedule.end);
   if (ended && Date.now() >= resultsClose()) return;
   const [all, previous] = await Promise.all([events(), quotes()]);

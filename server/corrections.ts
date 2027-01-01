@@ -345,10 +345,16 @@ async function apply(
     settled = calculate(own, config.terms, marks);
     after = await automaticRebuy(client, userId, own, marks);
   } catch (error) {
-    throw new HttpError(
-      400,
-      `The player's later entries do not allow this: ${(error as Error).message}`,
-    );
+    const msg = (error as Error).message;
+    const hint =
+      change.action === 'create' &&
+      change.data.type === 'trade' &&
+      change.data.instrument.legs?.length &&
+      new Decimal(change.data.quantity).lt(0) &&
+      msg.includes('negative quantity of a leg-based position')
+        ? 'The sale time must be after the opening buy was recorded, and cannot sell more than held at that time.'
+        : `The player's later entries do not allow this: ${msg}`;
+    throw new HttpError(400, hint);
   }
   const rebuy = own.length > count ? (own.at(-1)!.data as { amount: string }).amount : null;
   // After the end the charts stop at the last recorded valuation, which the rebuild corrects.

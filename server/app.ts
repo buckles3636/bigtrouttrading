@@ -12,6 +12,7 @@ import { adminRoutes } from './routes/admin.ts';
 import { authRoutes } from './routes/auth.ts';
 import { boardRoutes } from './routes/board.ts';
 import { marketRoutes } from './routes/market.ts';
+import { screenshotRoutes } from './routes/screenshot.ts';
 import { siteRoutes } from './routes/site.ts';
 import { tradeRoutes } from './routes/trades.ts';
 import { hasConsent } from './rules.ts';
@@ -99,6 +100,7 @@ export async function buildApp() {
   accountRoutes(app);
   boardRoutes(app);
   tradeRoutes(app);
+  screenshotRoutes(app, allowedOrigins);
   await adminRoutes(app);
 
   const site = resolve(config.sandbox ? 'dist-dev' : 'dist');
