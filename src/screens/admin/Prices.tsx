@@ -17,7 +17,11 @@ export function Prices({
   const instruments = new Map<string, any>();
   for (const portfolio of pond.portfolios)
     for (const h of portfolio.holdings)
-      instruments.set(h.instrument.id, { ...h.instrument, priced: !!h.quote });
+      instruments.set(h.instrument.id, {
+        ...h.instrument,
+        priced: !!h.quote,
+        stale: !!h.stale,
+      });
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -53,13 +57,16 @@ export function Prices({
           <label>
             Instrument
             <select name="instrumentId" required>
-              {/* Those still waiting for a price come first. */}
+              {/* Those still waiting for a price or needing review come first. */}
               {[...instruments.values()]
-                .sort((a, b) => Number(a.priced) - Number(b.priced))
+                .sort(
+                  (a, b) =>
+                    Number(a.priced) - Number(b.priced) || Number(b.stale) - Number(a.stale),
+                )
                 .map((i) => (
                   <option key={i.id} value={i.id}>
-                    {i.label} · {i.kind}
-                    {!i.priced && ' · no price yet'}
+                    {i.label} · {i.legs?.length > 1 ? 'parlay' : i.kind}
+                    {!i.priced ? ' · no price yet' : i.stale ? ' · needs review' : ''}
                   </option>
                 ))}
             </select>

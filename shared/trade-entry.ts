@@ -44,3 +44,46 @@ export function kalshiShareLink(input: string) {
   const found = /(?<![\w.@/-])(?:https:\/\/)?((?:www\.)?kalshi\.com\/[^\s"'<>]+)/i.exec(input);
   return found ? 'https://' + found[1] : null;
 }
+
+/** Total payout (stake + winnings) for American odds such as -110 or +150. */
+export function americanOddsPayout(stakeInput: string | number, oddsInput: string | number) {
+  const stake = parseAmount(String(stakeInput), 'stake');
+  if (!stake.gt(0)) throw new Error('Stake must be positive');
+  const raw = String(oddsInput).trim().replace(/^\+/, '');
+  if (!/^-?\d+(\.\d+)?$/.test(raw))
+    throw new Error('Enter valid American odds such as -110 or +150');
+  const odds = new Decimal(raw);
+  if (odds.gt(-100) && odds.lt(100))
+    throw new Error('American odds must be at most -100 or at least +100');
+  const winnings = odds.gt(0) ? stake.mul(odds).div(100) : stake.mul(100).div(odds.abs());
+  return stake.plus(winnings).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+}
+
+/**
+ * Converts a sportsbook bet into $1 prediction contracts: quantity = total payout,
+ * price = stake / payout, so cost equals stake (to the cent) and a win pays the payout.
+ */
+export function betToContracts(input: {
+  stake: string | number;
+  payout?: string | number | null;
+  odds?: string | number | null;
+}) {
+  const stake = parseAmount(String(input.stake), 'stake');
+  if (!stake.gt(0)) throw new Error('Stake must be positive');
+  const payout =
+    input.payout !== undefined && input.payout !== null && String(input.payout).trim() !== ''
+      ? parseAmount(String(input.payout), 'payout')
+      : input.odds !== undefined && input.odds !== null && String(input.odds).trim() !== ''
+        ? americanOddsPayout(stake.toFixed(), input.odds)
+        : null;
+  if (!payout) throw new Error('Enter the payout or American odds');
+  if (!payout.gt(0) || stake.gt(payout)) throw new Error('Total payout must be at least the stake');
+  const quantity = payout.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+  const price = stake.div(quantity).toDecimalPlaces(12);
+  return {
+    quantity: quantity.toFixed(),
+    price: price.toFixed(),
+    payout: quantity.toFixed(2),
+    stake: stake.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2),
+  };
+}

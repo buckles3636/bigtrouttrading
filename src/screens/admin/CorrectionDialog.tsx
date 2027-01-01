@@ -133,8 +133,8 @@ const sideOf = (label: string, outcome?: string) =>
 /** The instruments an entry can be moved to: known ones of its kind, and the other side of its contract. */
 function choices(own: Named, known: Named[]) {
   const found = new Map([[own.instrument.id, own]]);
-  const { id, outcome, kind } = own.instrument;
-  if (outcome && id.endsWith(':' + outcome)) {
+  const { id, outcome, kind, legs } = own.instrument;
+  if (!legs?.length && outcome && id.endsWith(':' + outcome)) {
     const other = outcome === 'yes' ? 'no' : 'yes';
     const instrument = {
       ...own.instrument,
@@ -186,14 +186,22 @@ function EditTrade({
     onChange: (e: { target: { value: string } }) => setForm({ ...form, [name]: e.target.value }),
   });
   async function build(reason: string) {
-    const { instrument, label } = options.get(form.instrumentId)!;
+    const { instrument: chosen, label } = options.get(form.instrumentId)!;
     const quantity = parseAmount(form.quantity, 'quantity');
-    const { margin: _, ...kept } = was;
+    const nextPrice = parsePrice(form.price, kind);
+    const moved = form.instrumentId !== was.instrument.id;
+    let instrument = chosen;
+    // Editing the entry price of a whole-number-line buy updates stakeBack and lets the server derive the new ID.
+    if (instrument.legs?.length === 1 && instrument.legs[0].tie && form.side === 'buy') {
+      const { id: _id, providerId: _pid, ...rest } = instrument;
+      instrument = { ...rest, stakeBack: nextPrice };
+    }
+    const { margin: _, bet: oldBet, ...kept } = was;
     const data = {
-      ...(kind === 'perp' ? kept : was),
+      ...(kind === 'perp' ? kept : moved ? kept : { ...kept, ...(oldBet ? { bet: oldBet } : {}) }),
       instrument,
       quantity: (form.side === 'sell' ? quantity.neg() : quantity).toFixed(),
-      price: parsePrice(form.price, kind),
+      price: nextPrice,
       fee: parseAmount(form.fee || '0', 'fee').toFixed(),
       platform: form.platform.trim(),
       // The field drops the seconds, so an untouched time stays exactly as it was.

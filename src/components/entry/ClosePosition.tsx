@@ -53,7 +53,7 @@ export function ClosePosition({
     try {
       await publish(api, base, {
         type: 'trade',
-        instrument: i,
+        instrument: { ...i, label: i.label.slice(0, 140) },
         quantity: closingQuantity(holding.quantity, quantity),
         price: parsePrice(price, i.kind),
         platform: platform.trim(),

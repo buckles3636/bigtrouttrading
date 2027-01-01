@@ -17,11 +17,21 @@ type Trade = {
     expiry?: string;
     strike?: string;
     optionType?: string;
+    legs?: {
+      ticker: string;
+      outcome: 'yes' | 'no';
+      bet?: string;
+      follows?: string;
+      tie?: { ticker: string; outcome: 'yes' | 'no' };
+      tieFollows?: string;
+    }[];
+    stakeBack?: string;
   };
   quantity: string;
   price: string;
   fee: string;
   platform: string;
+  bet?: string;
   executedAt: string;
   leverage?: string;
   margin?: string;
@@ -47,6 +57,7 @@ type Position = {
   opens: number;
   closes: number;
   platforms: string[];
+  bets?: string[];
   corrections?: Correction[];
 };
 type Profile = {
@@ -153,6 +164,25 @@ function PositionCard({ p }: { p: Position }) {
           ` · ${p.opens} ${p.opens === 1 ? 'buy' : 'buys'}, ${p.closes} ${p.closes === 1 ? 'sale' : 'sales'}`}
         {p.instrument.multiplier !== '1' && ` · Contract multiplier ${p.instrument.multiplier}`}
       </p>
+      {!!p.bets?.length && !p.instrument.legs?.length && (
+        <p className="muted">
+          Bet: {p.bets.join(', ')} · follows: {p.instrument.label}
+        </p>
+      )}
+      {!!p.instrument.legs?.length && (
+        <p className="muted">
+          {p.instrument.legs.length > 1
+            ? `Parlay (${p.instrument.legs.length} legs): ${p.instrument.legs
+                .map((l) => {
+                  const follows = l.follows || (l.outcome === 'no' ? `NO: ${l.ticker}` : l.ticker);
+                  return l.bet && l.bet.trim().toLowerCase() !== follows.trim().toLowerCase()
+                    ? `Bet: ${l.bet} · follows: ${follows}`
+                    : follows;
+                })
+                .join(' + ')}`
+            : `Whole-number line · tie returns stake · tie: ${p.instrument.legs[0].tieFollows || p.instrument.legs[0].tie?.ticker}`}
+        </p>
+      )}
       {p.instrument.expiry && (
         <p className="muted">
           Expiry {p.instrument.expiry} · {p.instrument.optionType} · Strike {p.instrument.strike}

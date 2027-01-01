@@ -48,6 +48,12 @@ function SettlementRowView({ s, name }: { s: SettlementRow; name: string }) {
   );
 }
 
+function legSummary(l: any) {
+  const follows = l.follows || (l.outcome === 'no' ? `NO: ${l.ticker}` : l.ticker);
+  if (!l.bet || l.bet.trim().toLowerCase() === follows.trim().toLowerCase()) return follows;
+  return `Bet: ${l.bet} · follows: ${follows}`;
+}
+
 function EventRow({ e, view, myId, nameOf, busy, onDelete }: TapeProps & { e: any }) {
   const { data } = e;
   const isTrade = data.type === 'trade';
@@ -57,6 +63,23 @@ function EventRow({ e, view, myId, nameOf, busy, onDelete }: TapeProps & { e: an
       <div>
         <PlayerLink id={e.userId} name={nameOf(e.userId)} />
         <p>{entryText(data)}</p>
+        {isTrade && data.bet && !data.instrument.legs?.length && (
+          <small>
+            Bet: {data.bet} · follows: {data.instrument.label}
+          </small>
+        )}
+        {isTrade && data.instrument.legs?.length > 1 && (
+          <small>
+            Parlay ({data.instrument.legs.length} legs):{' '}
+            {data.instrument.legs.map(legSummary).join(' + ')}
+          </small>
+        )}
+        {isTrade && data.instrument.legs?.length === 1 && data.instrument.legs[0].tie && (
+          <small>
+            Whole-number line · tie returns stake · tie:{' '}
+            {data.instrument.legs[0].tieFollows || data.instrument.legs[0].tie.ticker}
+          </small>
+        )}
         {isTrade && !e.voidedAt && (
           <TradeValueLine value={view.tapeValues?.[e.id]} quantity={data.quantity} />
         )}

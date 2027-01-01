@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import Decimal from 'decimal.js';
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
 import { boardCache } from '../board.ts';
 import { config } from '../config.ts';
-import { events, quotes, transaction } from '../db.ts';
+import { db, events, quotes, transaction } from '../db.ts';
 import { checkInstrument, checkTrade, insertSnapshot, lockLedger, sameJson } from '../entries.ts';
 import { HttpError } from '../http-error.ts';
 import { calculate, eventSchema, isPlayer, type Entry } from '../ledger.ts';
@@ -39,6 +40,18 @@ async function publishEntry(client: pg.PoolClient, userId: string, requestId: st
   if (!isPlayer(own)) throw new HttpError(403, 'This account does not take part');
   const marks = await quotes(client);
   await automaticRebuy(client, userId, own, marks);
+  if (data.type === 'trade' && data.instrument.legs?.length) {
+    const qty = new Decimal(data.quantity);
+    if (qty.lt(0)) {
+      const held = new Decimal(
+        calculate(own, config.terms, marks).holdings.find(
+          (h) => h.instrument.id === data.instrument.id,
+        )?.quantity ?? 0,
+      );
+      if (held.lte(0) || qty.abs().gt(held))
+        throw new HttpError(400, 'Cannot sell more of a leg-based position than you hold');
+    }
+  }
   try {
     checkLeverageLimit(own, data, marks);
     const pending = { id: 'pending', userId, publishedAt: new Date().toISOString(), data };
@@ -96,7 +109,32 @@ export function tradeRoutes(app: FastifyInstance) {
     const { requestId, data } = newEntry.parse(req.body);
     if (data.type === 'initial')
       throw new HttpError(403, 'Starting capital is recorded during enrollment');
-    if (data.type === 'trade') await checkTrade(data);
+    const prior = await db.query('SELECT id,data FROM events WHERE user_id=$1 AND request_id=$2', [
+      user.id,
+      requestId,
+    ]);
+    if (prior.rowCount) {
+      if (!(await sameJson(db, prior.rows[0].data, data)))
+        throw new HttpError(409, 'Request ID already used for a different entry');
+      return { id: prior.rows[0].id as string };
+    }
+    if (data.type === 'trade') {
+      // Closing an already-held leg-based position (e.g. cashing out after one leg finishes)
+      // skips the live "no leg decided" check; publishEntry re-verifies the held amount under the lock.
+      let knownInstrument = false;
+      if (data.instrument.legs?.length && new Decimal(data.quantity).lt(0)) {
+        const own = await events(db, user.id);
+        const held = new Decimal(
+          calculate(own, config.terms, await quotes(db)).holdings.find(
+            (h) => h.instrument.id === data.instrument.id,
+          )?.quantity ?? 0,
+        );
+        if (held.lte(0) || new Decimal(data.quantity).abs().gt(held))
+          throw new HttpError(400, 'Cannot sell more of a leg-based position than you hold');
+        knownInstrument = true;
+      }
+      await checkTrade(data, { knownInstrument });
+    }
 
     const id = await transaction((client) => publishEntry(client, user.id, requestId, data));
     boardCache.clear();
