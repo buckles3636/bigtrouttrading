@@ -102,6 +102,8 @@ export type MatchedLegResult = {
   ticker: string | null;
   outcome: 'yes' | 'no' | null;
   title: string | null;
+  eventSummary: string | null;
+  ambiguousGame?: boolean;
   yesAsk: string | null;
   noAsk: string | null;
   yesBid: string | null;
@@ -123,6 +125,7 @@ export type ReviewTradeCard = {
   kind: 'stock' | 'etf' | 'option' | 'crypto' | 'perp' | 'prediction' | 'custom';
   platform: string;
   bet: string | null;
+  eventSummary: string | null;
   matchQuality: MatchQuality;
   closestNote: string | null;
   instrument: Instrument | null;
@@ -186,6 +189,11 @@ function toAlt(c: KalshiCandidate) {
   };
 }
 
+function formatEventSummary(c: Pick<KalshiCandidate, 'eventTitle' | 'eventDate'>): string | null {
+  const parts = [c.eventTitle, c.eventDate].filter(Boolean);
+  return parts.length ? parts.join(' · ') : null;
+}
+
 function emptyLegResult(
   bet: string,
   alternatives: ReturnType<typeof toAlt>[] = [],
@@ -197,6 +205,7 @@ function emptyLegResult(
     ticker: null,
     outcome: null,
     title: null,
+    eventSummary: null,
     yesAsk: null,
     noAsk: null,
     yesBid: null,
@@ -380,8 +389,13 @@ function matchKalshiDeterministically(
     }
   }
 
-  // 4. Winner / moneyline bet where exactly one candidate matches the picked team.
-  if ((!leg.market || leg.market === 'winner') && leg.pickedTeamOrPlayer) {
+  // 4. Winner / moneyline bet where line is null, no over/under, and exactly one candidate matches the picked team.
+  if (
+    (!leg.market || leg.market === 'winner') &&
+    leg.line === null &&
+    !leg.overUnder &&
+    leg.pickedTeamOrPlayer
+  ) {
     const nonLine = candidates.filter((c) => c.floorStrike === null);
     const teamMatches = nonLine.filter((c) =>
       textMatchesName(
@@ -443,7 +457,33 @@ function verifyAiPick(
   if (per === '' && seriesHasPeriod) return emptyLegResult(betText, alts);
   if (per !== '' && !chosen.seriesTicker.includes(per)) return emptyLegResult(betText, alts);
 
-  // 2. Team / player verification on sports markets.
+  // 2. Code-derived side verification: if the bet specifies yes/no, over/under, or spread sign,
+  //    AI's outcome MUST match code's derived side, otherwise reject!
+  let expectedOutcome: 'yes' | 'no' | null = null;
+  if (leg.side === 'yes' || leg.side === 'no') {
+    expectedOutcome = leg.side;
+  } else if (leg.overUnder === 'over' || leg.overUnder === 'under') {
+    expectedOutcome = leg.overUnder === 'under' ? 'no' : 'yes';
+  } else if (
+    leg.line !== null &&
+    (leg.market === 'spread' || leg.market === 'period' || !leg.market)
+  ) {
+    expectedOutcome = leg.line > 0 ? 'no' : 'yes';
+  }
+  if (expectedOutcome && picked.outcome !== expectedOutcome) {
+    return emptyLegResult(betText, alts);
+  }
+
+  // 3. Reject mismatched market kinds: a "to score first" / "other" prop is never a game moneyline,
+  //    and a bet with a numeric line when market is null cannot silently match a non-line moneyline.
+  if (leg.market === 'other' && chosen.seriesTicker.endsWith('GAME')) {
+    return emptyLegResult(betText, alts);
+  }
+  if (!leg.market && leg.line !== null && chosen.floorStrike === null) {
+    return emptyLegResult(betText, alts);
+  }
+
+  // 4. Team / player verification on sports markets.
   const candText = `${chosen.title} ${chosen.yesLabel} ${marketTeamCode(chosen)}`;
   const isGameSports =
     leg.market === 'winner' ||
@@ -459,7 +499,12 @@ function verifyAiPick(
     if (!matching.length) return emptyLegResult(betText, alts);
   } else if (isGameSports && leg.pickedTeamOrPlayer) {
     const matchesPicked = textMatchesName(candText, leg.pickedTeamOrPlayer, leg.league);
-    if (leg.market === 'spread' && leg.line !== null && leg.line > 0) {
+    const isPositiveSpread =
+      leg.line !== null &&
+      leg.line > 0 &&
+      !leg.overUnder &&
+      (leg.market === 'spread' || leg.market === 'period');
+    if (isPositiveSpread) {
       // Positive spread underdog: contract must be opponent NO, NEVER picked team.
       if (matchesPicked || picked.outcome !== 'no') return emptyLegResult(betText, alts);
     } else if (!matchesPicked) {
@@ -467,7 +512,7 @@ function verifyAiPick(
     }
   }
 
-  // 3. Line contracts: code verifies exact vs closest + tie pairing.
+  // 5. Line contracts: code verifies exact vs closest + tie pairing (and downgrades ambiguous games to 'check').
   if (leg.line !== null) {
     if (chosen.strikeType === 'greater' && chosen.floorStrike !== null) {
       const siblings = candidates.filter(
@@ -482,13 +527,19 @@ function verifyAiPick(
         betText,
       );
       if (verified) {
+        const q: MatchQuality =
+          verified.main.ambiguousGame && verified.matchQuality === 'exact'
+            ? 'check'
+            : verified.matchQuality;
         return {
           bet: betText,
-          matchQuality: verified.matchQuality,
+          matchQuality: q,
           closestNote: verified.closestNote,
           ticker: verified.main.ticker,
           outcome: picked.outcome,
           title: verified.main.title || verified.main.yesLabel,
+          eventSummary: formatEventSummary(verified.main),
+          ambiguousGame: verified.main.ambiguousGame,
           yesAsk: verified.main.yesAsk,
           noAsk: verified.main.noAsk,
           yesBid: verified.main.yesBid,
@@ -512,6 +563,8 @@ function verifyAiPick(
       ticker: chosen.ticker,
       outcome: picked.outcome,
       title: chosen.title || chosen.yesLabel,
+      eventSummary: formatEventSummary(chosen),
+      ambiguousGame: chosen.ambiguousGame,
       yesAsk: chosen.yesAsk,
       noAsk: chosen.noAsk,
       yesBid: chosen.yesBid,
@@ -521,8 +574,8 @@ function verifyAiPick(
     };
   }
 
-  // 4. Sports game markets that fell through deterministic matching are never auto-marked 'exact'.
-  if (isGameSports) {
+  // 6. Sports game markets or "other" props that fell through deterministic matching are never auto-marked 'exact'.
+  if (isGameSports || leg.market === 'other') {
     return {
       bet: betText,
       matchQuality: 'check',
@@ -530,6 +583,8 @@ function verifyAiPick(
       ticker: chosen.ticker,
       outcome: picked.outcome,
       title: chosen.title || chosen.yesLabel,
+      eventSummary: formatEventSummary(chosen),
+      ambiguousGame: chosen.ambiguousGame,
       yesAsk: chosen.yesAsk,
       noAsk: chosen.noAsk,
       yesBid: chosen.yesBid,
@@ -539,17 +594,32 @@ function verifyAiPick(
     };
   }
 
-  // 5. Non-game prediction / futures / politics / economics / crypto_price:
-  //    Verify option/outcome and event overlap in code; only call 'exact' when code proves both.
+  // 7. Non-game prediction / futures / politics / economics / crypto_price:
+  //    Verify year, numeric thresholds (including small decimals like 0.3%), option, and event overlap in code.
   const fullHay = `${chosen.eventTitle} ${chosen.title} ${chosen.yesLabel} ${chosen.ticker}`;
   const fullNorm = normText(fullHay);
+
+  // Explicit 4-digit year in wording (e.g. "2027 Super Bowl") must match candidate year (never 2028!).
+  if (leg.exactWording) {
+    const reqYears = [
+      ...new Set([...leg.exactWording.matchAll(/\b(20\d{2})\b/g)].map((m) => m[1])),
+    ];
+    if (reqYears.length) {
+      const candYears = [...new Set([...fullHay.matchAll(/\b(20\d{2})\b/g)].map((m) => m[1]))];
+      const tickerYr = /-(\d{2})(?:[A-Z]{3}|-|$)/.exec(chosen.eventTicker)?.[1];
+      if (tickerYr) candYears.push(`20${tickerYr}`);
+      if (candYears.length && !reqYears.some((y) => candYears.includes(y))) {
+        return emptyLegResult(betText, alts);
+      }
+    }
+  }
+
   let optionProven = false;
   if (leg.pickedTeamOrPlayer) {
     const pickedWords = significantWords(leg.pickedTeamOrPlayer);
     const matchesTeam = textMatchesName(candText, leg.pickedTeamOrPlayer, leg.league);
     const wordsHit = pickedWords.length > 0 && pickedWords.every((w) => fullNorm.includes(w));
     if (!matchesTeam && !wordsHit) {
-      // Allow partial word match as 'check' (never 'exact'), otherwise reject.
       const anyHit = pickedWords.some((w) => fullNorm.includes(w));
       if (!anyHit) return emptyLegResult(betText, alts);
     } else {
@@ -559,18 +629,26 @@ function verifyAiPick(
   const wordingWords = significantWords(leg.exactWording || '');
   const wordingHits = wordingWords.filter((w) => fullNorm.includes(w)).length;
   const wordingProven = wordingWords.length > 0 && wordingHits >= Math.min(2, wordingWords.length);
-  // Check numeric strike tokens in wording (e.g. "$70,000" -> 70000) match chosen.floorStrike when present.
+
+  // Check ALL numeric strike values in wording (including decimals like "0.3%" vs 0.4, or "$70,000" vs 70000).
   let strikeMismatch = false;
   if (chosen.floorStrike !== null && leg.exactWording) {
-    const nums = [...leg.exactWording.replace(/,/g, '').matchAll(/\b(\d+(?:\.\d+)?)\b/g)]
-      .map((m) => Number(m[1]))
-      .filter((n) => n >= 100 && n !== 2026 && n !== 2027 && n !== 2028);
+    const cleanedWording = leg.exactWording
+      .replace(/,/g, '')
+      .replace(/\b20\d{2}\b/g, ' ')
+      .replace(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\b/gi, ' ');
+    const nums = [...cleanedWording.matchAll(/(?:^|[^\w.])(\d+(?:\.\d+)?)(?!\w)/g)].map((m) =>
+      Number(m[1]),
+    );
     if (nums.length && !nums.some((n) => Math.abs(n - chosen.floorStrike!) < 1e-6)) {
       strikeMismatch = true;
     }
   }
   const quality: MatchQuality =
-    !strikeMismatch && wordingProven && (!leg.pickedTeamOrPlayer || optionProven)
+    !strikeMismatch &&
+    !chosen.ambiguousGame &&
+    wordingProven &&
+    (!leg.pickedTeamOrPlayer || optionProven)
       ? 'exact'
       : 'check';
 
@@ -581,6 +659,8 @@ function verifyAiPick(
     ticker: chosen.ticker,
     outcome: picked.outcome,
     title: chosen.title || chosen.yesLabel,
+    eventSummary: formatEventSummary(chosen),
+    ambiguousGame: chosen.ambiguousGame,
     yesAsk: chosen.yesAsk,
     noAsk: chosen.noAsk,
     yesBid: chosen.yesBid,
@@ -611,11 +691,13 @@ function deterministicResult(
   if ('winner' in det) {
     return {
       bet: betText,
-      matchQuality: 'exact',
+      matchQuality: det.winner.ambiguousGame ? 'check' : 'exact',
       closestNote: null,
       ticker: det.winner.ticker,
       outcome: det.outcome,
       title: det.winner.title || det.winner.yesLabel,
+      eventSummary: formatEventSummary(det.winner),
+      ambiguousGame: det.winner.ambiguousGame,
       yesAsk: det.winner.yesAsk,
       noAsk: det.winner.noAsk,
       yesBid: det.winner.yesBid,
@@ -627,11 +709,13 @@ function deterministicResult(
   const { main, tie, matchQuality, closestNote } = det.choice;
   return {
     bet: betText,
-    matchQuality,
+    matchQuality: main.ambiguousGame && matchQuality === 'exact' ? 'check' : matchQuality,
     closestNote,
     ticker: main.ticker,
     outcome: det.outcome,
     title: main.title || main.yesLabel,
+    eventSummary: formatEventSummary(main),
+    ambiguousGame: main.ambiguousGame,
     yesAsk: main.yesAsk,
     noAsk: main.noAsk,
     yesBid: main.yesBid,
@@ -872,18 +956,19 @@ export async function buildReviewCards(
   const signal = deps.signal ?? deps.openai?.signal;
   const remainingMs = () => Math.max(0, deadline - Date.now());
 
-  const isDuplicate = (instrumentId: string | undefined, qty: string) => {
+  const isDuplicate = (instrumentId: string | undefined, qty: string, action: 'buy' | 'sell') => {
     if (!instrumentId || !qty) return false;
     let qDec: Decimal;
     try {
       qDec = new Decimal(qty).abs().toDecimalPlaces(2);
+      if (action === 'sell') qDec = qDec.neg();
     } catch {
       return false;
     }
     return context.ownEvents.some((e) => {
       if (e.voidedAt || e.data.type !== 'trade') return false;
       if (e.data.instrument.id !== instrumentId) return false;
-      return new Decimal(e.data.quantity).abs().toDecimalPlaces(2).eq(qDec);
+      return new Decimal(e.data.quantity).toDecimalPlaces(2).eq(qDec);
     });
   };
 
@@ -1119,7 +1204,7 @@ export async function buildReviewCards(
         }
       }
 
-      if (isDuplicate(instrument?.id, quantity))
+      if (isDuplicate(instrument?.id, quantity, action))
         warnings.push('A trade with the same contract and quantity is already on the tape.');
 
       const sellExceeded =
@@ -1139,6 +1224,7 @@ export async function buildReviewCards(
         kind: t.type,
         platform,
         bet: null,
+        eventSummary: null,
         matchQuality: instrument ? 'exact' : 'none',
         closestNote: null,
         instrument,
@@ -1285,7 +1371,7 @@ export async function buildReviewCards(
         }
       }
 
-      if (isDuplicate(instrument?.id, quantity))
+      if (isDuplicate(instrument?.id, quantity, action))
         warnings.push('A trade with the same contract and quantity is already on the tape.');
 
       const sellExceeded =
@@ -1305,6 +1391,7 @@ export async function buildReviewCards(
         kind: t.type,
         platform,
         bet: null,
+        eventSummary: null,
         matchQuality: instrument ? 'exact' : 'none',
         closestNote: null,
         instrument,
@@ -1443,7 +1530,11 @@ export async function buildReviewCards(
         const sideWarn = sideLooksWrong(mOutcome, price, m.yesAsk, m.noAsk);
         if (sideWarn) warnings.push(sideWarn);
       }
-      if (matchQuality === 'check') {
+      if (m.ambiguousGame) {
+        warnings.push(
+          'Multiple open games match this bet (no date shown). Confirm the game and date before posting.',
+        );
+      } else if (matchQuality === 'check') {
         warnings.push(
           'Could not verify every detail automatically. Check this contract before posting.',
         );
@@ -1460,7 +1551,12 @@ export async function buildReviewCards(
         warnings.push('Two parlay legs matched the same Kalshi contract. Choose another contract.');
       }
       instrument = buildLegInstrument({ legs });
-      if (matchedLegs.some((m) => m.matchQuality === 'check')) {
+      if (matchedLegs.some((m) => m.ambiguousGame)) {
+        matchQuality = 'check';
+        warnings.push(
+          'Multiple open games match one or more legs (no date shown). Confirm the games and dates before posting.',
+        );
+      } else if (matchedLegs.some((m) => m.matchQuality === 'check')) {
         matchQuality = 'check';
         warnings.push(
           'One or more parlay legs could not be fully verified. Check every leg before posting.',
@@ -1492,24 +1588,31 @@ export async function buildReviewCards(
       );
     }
 
-    // Sells and cash-outs must match an open holding the player holds (Findings 7 & 9).
+    // Sells and cash-outs must match an open holding the player holds (Findings 7, 9, 10).
     let maxSellQuantity: string | null = null;
     if (action === 'sell') {
       const legSig = instrument?.legs?.length
         ? JSON.stringify(canonicalLegs(instrument.legs))
         : null;
-      const held = context.holdings.find(
+      const matchingHoldings = context.holdings.filter(
         (h) =>
-          (instrument && h.instrument.id === instrument.id) ||
-          (legSig &&
-            h.instrument.legs?.length &&
-            JSON.stringify(canonicalLegs(h.instrument.legs)) === legSig) ||
-          (matchedLegs.length === 1 &&
-            matchedLegs[0].ticker &&
-            h.instrument.providerId === matchedLegs[0].ticker &&
-            h.instrument.outcome === matchedLegs[0].outcome),
+          new Decimal(h.quantity).gt(0) &&
+          ((instrument && h.instrument.id === instrument.id) ||
+            (legSig &&
+              h.instrument.legs?.length &&
+              JSON.stringify(canonicalLegs(h.instrument.legs)) === legSig) ||
+            (matchedLegs.length === 1 &&
+              matchedLegs[0].ticker &&
+              h.instrument.providerId === matchedLegs[0].ticker &&
+              h.instrument.outcome === matchedLegs[0].outcome)),
       );
-      if (held && new Decimal(held.quantity).gt(0)) {
+      if (matchingHoldings.length > 1) {
+        warnings.push(
+          'You hold more than one open ticket on these same legs at different entry prices. Check which one you are closing.',
+        );
+      }
+      const held = matchingHoldings[0];
+      if (held) {
         instrument = held.instrument;
         const heldQty = new Decimal(held.quantity);
         maxSellQuantity = heldQty.toFixed();
@@ -1550,7 +1653,7 @@ export async function buildReviewCards(
     if (!quantity) missingFields.push('quantity');
     if (!price) missingFields.push('price');
 
-    if (isDuplicate(instrument?.id, quantity))
+    if (isDuplicate(instrument?.id, quantity, action))
       warnings.push('A trade with the same contract and quantity is already on the tape.');
 
     const sellExceeded =
@@ -1565,7 +1668,9 @@ export async function buildReviewCards(
         w.includes('does not match') ||
         w.includes('exceeds held payout') ||
         w.includes('Could not verify') ||
-        w.includes('could not be fully verified'),
+        w.includes('could not be fully verified') ||
+        w.includes('Multiple open games') ||
+        w.includes('more than one open ticket'),
     );
 
     cards.push({
@@ -1583,6 +1688,7 @@ export async function buildReviewCards(
       kind: 'prediction',
       platform,
       bet: betNote,
+      eventSummary: matchedLegs.length === 1 ? matchedLegs[0].eventSummary : null,
       matchQuality,
       closestNote,
       instrument,

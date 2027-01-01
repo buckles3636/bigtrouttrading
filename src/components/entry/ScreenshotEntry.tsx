@@ -34,6 +34,7 @@ type MatchedLeg = {
   ticker: string | null;
   outcome: 'yes' | 'no' | null;
   title: string | null;
+  eventSummary: string | null;
   yesAsk: string | null;
   noAsk: string | null;
   yesBid: string | null;
@@ -49,6 +50,7 @@ type ReviewCard = {
   kind: 'stock' | 'etf' | 'option' | 'crypto' | 'perp' | 'prediction' | 'custom';
   platform: string;
   bet: string | null;
+  eventSummary: string | null;
   matchQuality: MatchQuality;
   closestNote: string | null;
   instrument: any | null;
@@ -113,6 +115,22 @@ function clientSideLooksWrong(
     return `Side may be flipped: entry ${(p * 100).toFixed(1)}¢ is closer to ${outcome === 'no' ? 'YES' : 'NO'} (${(other * 100).toFixed(1)}¢) than ${outcome.toUpperCase()} (${(side * 100).toFixed(1)}¢).`;
   }
   return null;
+}
+
+function hasBlockingWarning(warnings: readonly string[]): boolean {
+  return warnings.some(
+    (w) =>
+      w.includes('already on the tape') ||
+      w.includes('No matching open holding') ||
+      w.includes('same Kalshi contract') ||
+      w.includes('You only hold') ||
+      w.includes('does not match') ||
+      w.includes('exceeds held payout') ||
+      w.includes('Could not verify') ||
+      w.includes('could not be fully verified') ||
+      w.includes('Multiple open games') ||
+      w.includes('more than one open ticket'),
+  );
 }
 
 function isSellBlocked(card: Pick<ReviewCard, 'action' | 'maxSellQuantity' | 'quantity'>): boolean {
@@ -187,6 +205,9 @@ export function ScreenshotEntry({
   const [reading, setReading] = useState(false);
   const [posting, setPosting] = useState(false);
   const [cards, setCards] = useState<ReviewCard[] | null>(null);
+  const [openHoldings, setOpenHoldings] = useState<
+    { id: string; providerId: string; outcome: string | null; quantity: string }[]
+  >([]);
   const [topWarnings, setTopWarnings] = useState<string[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -259,6 +280,7 @@ export function ScreenshotEntry({
       );
       if (result.quota)
         setQuota({ dailyLimit: result.quota.dailyLimit, remaining: result.quota.remaining });
+      setOpenHoldings(Array.isArray(result.holdings) ? result.holdings : []);
       setTopWarnings(result.warnings || []);
       const mapped: ReviewCard[] = (result.trades || []).map((t: any) => ({
         ...t,
@@ -331,21 +353,49 @@ export function ScreenshotEntry({
     };
     const live = outcome === 'no' ? alt.noAsk : alt.yesAsk;
     const missingFields = card.missingFields.filter((f) => f !== 'contract');
+    let maxSellQuantity = card.maxSellQuantity;
     const keptWarnings = card.warnings.filter(
       (w) =>
         !w.includes('No matching Kalshi contract') &&
         !w.includes('Side may be flipped') &&
-        !w.includes('Could not verify'),
+        !w.includes('Could not verify') &&
+        !w.includes('Multiple open games') &&
+        !w.includes('No matching open holding') &&
+        !w.includes('You only hold'),
     );
-    const sideWarn = clientSideLooksWrong(outcome, card.price, alt.yesAsk, alt.noAsk);
+    if (card.action === 'sell') {
+      const held = openHoldings.find(
+        (h) => h.id === inst.id || (h.providerId === alt.ticker && h.outcome === outcome),
+      );
+      if (held && Number(held.quantity) > 0) {
+        maxSellQuantity = held.quantity;
+        if (card.quantity.trim()) {
+          try {
+            if (new Decimal(card.quantity).abs().gt(held.quantity)) {
+              keptWarnings.push(
+                `You only hold ${held.quantity} contracts — reduce the quantity before posting.`,
+              );
+            }
+          } catch {}
+        }
+      } else {
+        maxSellQuantity = '0';
+        keptWarnings.push('No matching open holding found to sell.');
+      }
+    }
+    const sideWarn =
+      card.action === 'buy'
+        ? clientSideLooksWrong(outcome, card.price, alt.yesAsk, alt.noAsk)
+        : null;
     const warnings = sideWarn ? [...keptWarnings, sideWarn] : keptWarnings;
-    const hasDuplicate = warnings.some((w) => w.includes('already on the tape'));
     // Clear old legs (drops any whole-number tie promise) and preserve card.bet so the tape discloses the mismatch.
     updateCard(
       card.id,
       {
         instrument: inst,
         legs: [],
+        eventSummary: null,
+        maxSellQuantity,
         matchQuality: 'chosen',
         closestNote: null,
         livePrice: live,
@@ -357,8 +407,8 @@ export function ScreenshotEntry({
         selected:
           !card.alreadyDecided &&
           !card.bonusBet &&
-          !isSellBlocked(card) &&
-          !hasDuplicate &&
+          !isSellBlocked({ ...card, maxSellQuantity }) &&
+          !hasBlockingWarning(warnings) &&
           missingFields.length === 0,
       },
       true,
@@ -438,7 +488,6 @@ export function ScreenshotEntry({
       : nextLegs.some((l) => l.matchQuality === 'check')
         ? 'check'
         : 'chosen';
-    const hasDuplicate = warnings.some((w) => w.includes('already on the tape'));
 
     updateCard(
       card.id,
@@ -464,7 +513,7 @@ export function ScreenshotEntry({
           !card.alreadyDecided &&
           !card.bonusBet &&
           !isSellBlocked(card) &&
-          !hasDuplicate &&
+          !hasBlockingWarning(warnings) &&
           missingFields.length === 0,
       },
       true,
@@ -666,6 +715,7 @@ export function ScreenshotEntry({
                   <p className="review-follows">
                     Follows: <b>{wholeLineLeg.title || wholeLineLeg.ticker}</b> ·{' '}
                     {wholeLineLeg.outcome?.toUpperCase()}
+                    {wholeLineLeg.eventSummary && ` · ${wholeLineLeg.eventSummary}`}
                     {card.livePrice && (
                       <>
                         {' '}
@@ -683,6 +733,7 @@ export function ScreenshotEntry({
                     <p className="review-follows">
                       Follows: <b>{card.instrument.label}</b>
                       {card.instrument.outcome && ` · ${card.instrument.outcome.toUpperCase()}`}
+                      {card.eventSummary && ` · ${card.eventSummary}`}
                       {card.livePrice && (
                         <>
                           {' '}
@@ -707,7 +758,7 @@ export function ScreenshotEntry({
                       <li key={i}>
                         <b>{l.bet}</b>
                         {l.title
-                          ? ` · follows: ${l.outcome === 'no' ? 'NO: ' : ''}${l.title}`
+                          ? ` · follows: ${l.outcome === 'no' ? 'NO: ' : ''}${l.title}${l.eventSummary ? ` (${l.eventSummary})` : ''}`
                           : ' · no matching contract'}
                         {l.tie &&
                           ` (tie: ${l.tie.outcome === 'no' ? 'NO: ' : ''}${l.tie.title || l.tie.ticker})`}

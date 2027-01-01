@@ -290,31 +290,40 @@ describe('screenshot entry integration', { skip }, () => {
       openaiDelayMs = 0;
     }
 
-    // D15b: Aborted mid-upload before body finishes must also release its slot.
-    await new Promise<void>((resolve) => {
-      const u = new URL(stack.origin);
-      const sock = createConnection({ host: u.hostname, port: Number(u.port) }, () => {
-        sock.write(
-          `POST /api/screenshot-trades/read HTTP/1.1\r\n` +
-            `Host: ${u.host}\r\n` +
-            `Origin: ${stack.origin}\r\n` +
-            `Cookie: ${cookie}\r\n` +
-            `Content-Type: application/json\r\n` +
-            `Content-Length: 5000000\r\n\r\n` +
-            `{"images":["partial`,
-        );
-        setTimeout(() => {
-          sock.destroy();
-          resolve();
-        }, 100);
-      });
-      sock.on('error', () => resolve());
-    });
-    await new Promise((r) => setTimeout(r, 200));
+    // D15b + Blocking 6: Aborted sockets during onRequest (0ms, 2ms, 8ms) & mid-upload must NEVER leak slots!
+    const u = new URL(stack.origin);
+    for (const delay of [0, 2, 8, 50]) {
+      for (let i = 0; i < 3; i++) {
+        await new Promise<void>((resolve) => {
+          const sock = createConnection({ host: u.hostname, port: Number(u.port) }, () => {
+            sock.write(
+              `POST /api/screenshot-trades/read HTTP/1.1\r\n` +
+                `Host: ${u.host}\r\n` +
+                `Origin: ${stack.origin}\r\n` +
+                `Cookie: ${cookie}\r\n` +
+                `Content-Type: application/json\r\n` +
+                `Content-Length: 5000000\r\n\r\n` +
+                (delay > 10 ? `{"images":["partial` : ''),
+            );
+            setTimeout(() => {
+              sock.destroy();
+              resolve();
+            }, delay);
+          });
+          sock.on('error', () => resolve());
+        });
+      }
+    }
+    await new Promise((r) => setTimeout(r, 250));
 
-    // Next read MUST succeed with 200 (slots were not leaked)!
-    const afterAbort = await player.call('screenshot-trades/read', { images: [tinyJpegBase64()] });
-    assert.equal(afterAbort.status, 200);
+    // Both concurrency slots MUST still be free -> a second player's 2 simultaneous reads both succeed with 200!
+    const player2 = new Client(stack.origin);
+    await player2.register('Sora Wren');
+    const [after1, after2] = await Promise.all([
+      player2.call('screenshot-trades/read', { images: [tinyJpegBase64()] }),
+      player2.call('screenshot-trades/read', { images: [tinyJpegBase64()] }),
+    ]);
+    assert.deepEqual([after1.status, after2.status], [200, 200]);
 
     // D17: 4 x ~2.9 MB valid PNG images (just under 12 MB raw = ~16 MB base64 + JSON framing) must return 200, not 413!
     const bigPng = Buffer.alloc(2_900_000, 7);
@@ -323,7 +332,7 @@ describe('screenshot entry integration', { skip }, () => {
     bigPng.writeUInt32BE(2000, 20);
     bigPng.write('IDAT', 37, 'ascii');
     const b64 = bigPng.toString('base64');
-    const bigRes = await player.call('screenshot-trades/read', { images: [b64, b64, b64, b64] });
+    const bigRes = await player2.call('screenshot-trades/read', { images: [b64, b64, b64, b64] });
     assert.equal(bigRes.status, 200);
 
     // D16: 20-leg parlay with undecided legs makes at most 3 paid OpenAI calls (1 extract + <= 2 batched picks).
@@ -379,7 +388,7 @@ describe('screenshot entry integration', { skip }, () => {
       ],
     };
     try {
-      const p20 = await player.call('screenshot-trades/read', { images: [tinyJpegBase64()] });
+      const p20 = await player2.call('screenshot-trades/read', { images: [tinyJpegBase64()] });
       assert.equal(p20.status, 200);
       assert.ok(openaiCalls <= 3, `Expected <= 3 paid AI calls, got ${openaiCalls}`);
     } finally {

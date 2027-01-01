@@ -7,6 +7,7 @@ export type KalshiCandidate = {
   ticker: string;
   eventTicker: string;
   eventTitle: string;
+  eventDate: string | null;
   seriesTicker: string;
   title: string;
   yesLabel: string;
@@ -20,6 +21,7 @@ export type KalshiCandidate = {
   noBid: string | null;
   noAsk: string | null;
   last: string | null;
+  ambiguousGame?: boolean;
 };
 
 type CacheEntry<T> = { value: T; expiresAt: number };
@@ -91,6 +93,7 @@ function toCandidate(m: any, eventTitle = '', seriesTicker = ''): KalshiCandidat
     ticker,
     eventTicker,
     eventTitle: String(eventTitle || '').slice(0, 200),
+    eventDate: parseEventDate(eventTicker),
     seriesTicker: String(seriesTicker || eventTicker.split('-')[0] || '').toUpperCase(),
     title: String(m.title || '').slice(0, 200),
     yesLabel: String(m.yes_sub_title || m.subtitle || m.title || '').slice(0, 200),
@@ -111,7 +114,9 @@ function toCandidate(m: any, eventTitle = '', seriesTicker = ''): KalshiCandidat
 export function normText(s: string) {
   return s
     .toLowerCase()
-    .replace(/[^a-z0-9.\s]/g, ' ')
+    .replace(/(\d)\.(\d)/g, '$1DECIMAL$2')
+    .replace(/[^a-z0-9&\s]/g, ' ')
+    .replace(/(\d)DECIMAL(\d)/g, '$1.$2')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -991,35 +996,54 @@ const TEAMS: TeamDef[] = [
   },
 ];
 
+const PRO_LEAGUES = new Set(['nfl', 'nba', 'nhl', 'mlb']);
+
 export function normalizeLeague(league: string | null): string | null {
   if (!league) return null;
   const key = league.toLowerCase().replace(/[^a-z0-9]/g, '');
-  if (LEAGUE_PREFIX[key]) return key;
-  if (key.includes('nfl') || key.includes('profootball')) return 'nfl';
+  if (!key) return null;
+  // Women's leagues MUST be checked before men's ("womensbasketball" contains "mensbasketball").
   if (key.includes('wnba')) return 'wnba';
-  if (key.includes('nba')) return 'nba';
-  if (key.includes('nhl') || key.includes('hockey')) return 'nhl';
-  if (key.includes('mlb') || key.includes('baseball')) return 'mlb';
-  if (key.includes('ncaam') || key.includes('mensbasketball') || key.includes('ncaab'))
+  if (key.includes('ncaaw') || (key.includes('women') && key.includes('basketball')))
+    return 'ncaawb';
+  // Non-major hockey / baseball leagues must never degrade into NHL or MLB.
+  if (
+    key.includes('pwhl') ||
+    (key.includes('hockey') &&
+      (key.includes('ncaa') || key.includes('college') || key.includes('women')))
+  )
+    return null;
+  if (key.includes('baseball') && (key.includes('ncaa') || key.includes('college'))) return null;
+  if (LEAGUE_PREFIX[key]) return key;
+  if (key === 'nfl' || key === 'profootball') return 'nfl';
+  if (key === 'nba' || key === 'probasketball') return 'nba';
+  if (key === 'nhl' || key === 'prohockey') return 'nhl';
+  if (key === 'mlb' || key === 'probaseball') return 'mlb';
+  if (
+    key.includes('ncaam') ||
+    key === 'ncaab' ||
+    key === 'cbb' ||
+    key === 'collegebasketball' ||
+    key === 'ncaabasketball' ||
+    (key.includes('men') && !key.includes('women') && key.includes('basketball'))
+  )
     return 'ncaamb';
-  if (key.includes('ncaaw') || key.includes('womensbasketball')) return 'ncaawb';
   if (key.includes('ncaaf') || key.includes('collegefootball')) return 'ncaafb';
   if (key.includes('premierleague') || key === 'epl') return 'epl';
-  if (key.includes('ufc')) return 'ufc';
-  if (key.includes('mls')) return 'mls';
+  if (key === 'ufc') return 'ufc';
+  if (key === 'mls') return 'mls';
   return null;
 }
 
-/** Resolves a team name string to canonical pro team definitions (scoped by league when known). */
+/** Resolves a team name string to canonical pro team definitions (ONLY for NFL/NBA/NHL/MLB or unknown league). */
 export function resolveTeams(text: string, league: string | null = null): TeamDef[] {
   const n = normText(text);
   if (!n) return [];
   const words = new Set(n.split(' '));
   const lg = normalizeLeague(league);
-  const pool =
-    lg === 'nfl' || lg === 'nba' || lg === 'nhl' || lg === 'mlb'
-      ? TEAMS.filter((t) => t.league === lg)
-      : TEAMS;
+  // Never run non-pro leagues (college, soccer, WNBA, etc.) through the pro city dictionary!
+  if (league && (!lg || !PRO_LEAGUES.has(lg))) return [];
+  const pool = lg && PRO_LEAGUES.has(lg) ? TEAMS.filter((t) => t.league === lg) : TEAMS;
 
   // Score each team: multi-word full phrase > unique strong token > code > city name.
   const scored: { team: TeamDef; score: number }[] = [];
@@ -1042,9 +1066,25 @@ export function resolveTeams(text: string, league: string | null = null): TeamDe
 }
 
 /**
- * Checks whether a haystack (e.g. a Kalshi market title/yesLabel/ticker) refers to a given team name.
- * Strictly avoids same-city collisions (Lakers vs Clippers, Giants vs Jets, Sacramento Kings vs LA)
- * and college collisions (Michigan vs Michigan State).
+ * Normalizes a non-pro / college school name for whole-school comparison:
+ * strips market phrasing ("wins by over..."), keeps campus/state qualifiers ("A&T", "Tech", "(OH)", "Coastal"),
+ * and expands trailing "St." / "St" to "state" (Kalshi writes "Utah St.").
+ */
+export function normalizeSchoolName(s: string): string {
+  const stripped = s
+    .replace(/\s+wins\b.*$/i, '')
+    .replace(/\s+(?:over|under)\s+\d.*$/i, '')
+    .replace(/\?+$/, '')
+    .trim();
+  const n = normText(stripped).replace(/\bst$/i, 'state');
+  return n;
+}
+
+/**
+ * Checks whether a haystack (e.g. a Kalshi market title/yesLabel or game side) refers to a given team name.
+ * - Pro leagues (NFL/NBA/NHL/MLB): uses league-scoped canonical team dictionary (zero same-city collisions).
+ * - Non-pro / college leagues: compares whole normalized school names so any extra word
+ *   (St, State, Tech, A&T, (OH), Coastal, West, Christian, etc.) is treated as a different school.
  */
 export function textMatchesName(
   haystack: string,
@@ -1055,33 +1095,32 @@ export function textMatchesName(
   const n = normText(name);
   if (!h || !n) return false;
   const hWords = new Set(h.split(' '));
+  const lg = normalizeLeague(league);
+  const isNonProLeague = !!league && (!lg || !PRO_LEAGUES.has(lg));
 
-  // If the name resolves to known pro team(s), require the haystack to match one of those exact team defs.
-  const nameTeams = resolveTeams(n, league);
-  if (nameTeams.length) {
-    return nameTeams.some((t) => {
-      for (const s of t.strong) if (hasPhrase(h, hWords, s)) return true;
-      for (const c of t.codes) if (hWords.has(c)) return true;
-      for (const city of t.city) if (hasPhrase(h, hWords, city)) return true;
-      return false;
-    });
+  if (!isNonProLeague) {
+    // If the name resolves to known pro team(s), require the haystack to match one of those exact team defs.
+    const nameTeams = resolveTeams(n, league);
+    if (nameTeams.length) {
+      return nameTeams.some((t) => {
+        for (const s of t.strong) if (hasPhrase(h, hWords, s)) return true;
+        for (const c of t.codes) if (hWords.has(c)) return true;
+        for (const city of t.city) if (hasPhrase(h, hWords, city)) return true;
+        return false;
+      });
+    }
   }
 
-  // Non-pro / college team: require exact phrase match (word-bounded, preserving "state"/"tech"/etc.).
-  // Prevent "Michigan" from matching "Michigan State" and vice-versa.
-  if (hasPhrase(h, hWords, n)) {
-    const idx = ` ${h} `.indexOf(` ${n} `);
-    const after = ` ${h} `.slice(idx + n.length + 2).trim();
-    const firstAfter = after.split(' ')[0];
-    if (
-      !n.endsWith(' state') &&
-      !n.endsWith(' tech') &&
-      (firstAfter === 'state' || firstAfter === 'tech')
-    )
-      return false;
-    return true;
+  // Whole-school comparison: strip trailing market boilerplate from haystack, normalize trailing St -> State,
+  // and require exact whole-name equality (or exact equality with either side of "A vs B").
+  const want = normalizeSchoolName(name);
+  if (!want) return false;
+  const sides = splitGameSides(haystack);
+  if (sides) {
+    return normalizeSchoolName(sides[0]) === want || normalizeSchoolName(sides[1]) === want;
   }
-  return false;
+  const candSchool = normalizeSchoolName(haystack);
+  return candSchool === want;
 }
 
 /**
@@ -1159,82 +1198,174 @@ export function parsePeriod(period: string | null): string | null {
   return null;
 }
 
+const STAT_EXACT_MAP: Record<string, Record<string, string>> = {
+  KXNFL: {
+    'passing yards': 'KXNFLPASSYDS',
+    'pass yards': 'KXNFLPASSYDS',
+    'pass yds': 'KXNFLPASSYDS',
+    'passing yds': 'KXNFLPASSYDS',
+    'passing touchdowns': 'KXNFLPASSTDS',
+    'passing tds': 'KXNFLPASSTDS',
+    'passing td': 'KXNFLPASSTDS',
+    'pass touchdowns': 'KXNFLPASSTDS',
+    'pass tds': 'KXNFLPASSTDS',
+    'pass td': 'KXNFLPASSTDS',
+    'passing attempts': 'KXNFLPASSATT',
+    'pass attempts': 'KXNFLPASSATT',
+    'pass att': 'KXNFLPASSATT',
+    'passing completions': 'KXNFLPASSCOMP',
+    'pass completions': 'KXNFLPASSCOMP',
+    completions: 'KXNFLPASSCOMP',
+    interceptions: 'KXNFLPASSINT',
+    'pass interceptions': 'KXNFLPASSINT',
+    'passing interceptions': 'KXNFLPASSINT',
+    'interceptions thrown': 'KXNFLPASSINT',
+    'rushing yards': 'KXNFLRSHYDS',
+    'rush yards': 'KXNFLRSHYDS',
+    'rush yds': 'KXNFLRSHYDS',
+    'rushing yds': 'KXNFLRSHYDS',
+    'rushing attempts': 'KXNFLRSHATT',
+    'rush attempts': 'KXNFLRSHATT',
+    carries: 'KXNFLRSHATT',
+    'receiving yards': 'KXNFLRECYDS',
+    'rec yards': 'KXNFLRECYDS',
+    'rec yds': 'KXNFLRECYDS',
+    'receiving yds': 'KXNFLRECYDS',
+    receptions: 'KXNFLREC',
+    catches: 'KXNFLREC',
+    'anytime touchdown': 'KXNFLANYTD',
+    'anytime touchdown scorer': 'KXNFLANYTD',
+    'anytime td': 'KXNFLANYTD',
+    'anytime td scorer': 'KXNFLANYTD',
+    touchdowns: 'KXNFLANYTD',
+    tds: 'KXNFLANYTD',
+  },
+  KXNBA: {
+    points: 'KXNBAPTS',
+    pts: 'KXNBAPTS',
+    'points scored': 'KXNBAPTS',
+    rebounds: 'KXNBAREB',
+    reb: 'KXNBAREB',
+    rebs: 'KXNBAREB',
+    assists: 'KXNBAAST',
+    ast: 'KXNBAAST',
+    asts: 'KXNBAAST',
+    '3 pointers': 'KXNBA3PT',
+    '3 pointers made': 'KXNBA3PT',
+    'three pointers': 'KXNBA3PT',
+    'three pointers made': 'KXNBA3PT',
+    threes: 'KXNBA3PT',
+    'threes made': 'KXNBA3PT',
+    'made threes': 'KXNBA3PT',
+    '3pt': 'KXNBA3PT',
+    '3pt made': 'KXNBA3PT',
+    '3pm': 'KXNBA3PT',
+    '3s': 'KXNBA3PT',
+    '3s made': 'KXNBA3PT',
+    steals: 'KXNBASTL',
+    stl: 'KXNBASTL',
+    stls: 'KXNBASTL',
+    blocks: 'KXNBABLK',
+    blk: 'KXNBABLK',
+    blks: 'KXNBABLK',
+    pra: 'KXNBAPRA',
+    'points + rebounds + assists': 'KXNBAPRA',
+    'pts + reb + ast': 'KXNBAPRA',
+    'points rebounds assists': 'KXNBAPRA',
+    'points + rebounds': 'KXNBAPR',
+    'pts + reb': 'KXNBAPR',
+    pr: 'KXNBAPR',
+    'points + assists': 'KXNBAPA',
+    'pts + ast': 'KXNBAPA',
+    pa: 'KXNBAPA',
+    'rebounds + assists': 'KXNBARA',
+    'reb + ast': 'KXNBARA',
+    ra: 'KXNBARA',
+  },
+  KXWNBA: {
+    points: 'KXWNBAPTS',
+    pts: 'KXWNBAPTS',
+    rebounds: 'KXWNBAREB',
+    assists: 'KXWNBAAST',
+    '3 pointers': 'KXWNBA3PT',
+    '3 pointers made': 'KXWNBA3PT',
+    threes: 'KXWNBA3PT',
+    'threes made': 'KXWNBA3PT',
+    '3pt': 'KXWNBA3PT',
+    '3pm': 'KXWNBA3PT',
+  },
+  KXNHL: {
+    points: 'KXNHLPTS',
+    pts: 'KXNHLPTS',
+    assists: 'KXNHLAST',
+    ast: 'KXNHLAST',
+    goals: 'KXNHLGOAL',
+    'anytime goal': 'KXNHLGOAL',
+    'anytime goalscorer': 'KXNHLGOAL',
+    goalscorer: 'KXNHLGOAL',
+    saves: 'KXNHLSAVES',
+    'goalie saves': 'KXNHLSAVES',
+  },
+  KXMLB: {
+    hits: 'KXMLBHIT',
+    'home runs': 'KXMLBHR',
+    hrs: 'KXMLBHR',
+    hr: 'KXMLBHR',
+    'total bases': 'KXMLBTB',
+    tb: 'KXMLBTB',
+    rbis: 'KXMLBRBI',
+    rbi: 'KXMLBRBI',
+    strikeouts: 'KXMLBKS',
+    'pitcher strikeouts': 'KXMLBKS',
+    ks: 'KXMLBKS',
+    hrr: 'KXMLBHRR',
+    'hits + runs + rbis': 'KXMLBHRR',
+  },
+  KXEPL: {
+    assists: 'KXEPLAST',
+    goals: 'KXEPLANYGOAL',
+    'anytime goalscorer': 'KXEPLANYGOAL',
+    goalscorer: 'KXEPLANYGOAL',
+  },
+};
+
+function normalizeStatKey(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\s*\+\s*/g, ' + ')
+    .replace(/\s*&\s*/g, ' + ')
+    .replace(/\band\b/g, '+')
+    .replace(/[^a-z0-9+\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^(?:player|alt|alternate|total)\s+/i, '')
+    .trim();
+}
+
 /**
- * Maps a player-stat description to the exact Kalshi series suffix(es) for that league.
- * One stat = one series. Combined stats only map to dedicated combined series (never single-stat);
- * unknown stats return [] (never fall back to points).
+ * Maps a player-stat description to the exact Kalshi series for that league using a strict allowlist.
+ * Extra qualifiers (first, last, longest, fantasy, attempts, power play, etc.) never match another stat.
  */
 export function statSeriesFor(
   prefix: string,
   stat: string | null,
   exactWording: string | null,
 ): string[] {
-  const raw = (stat || exactWording || '').trim();
-  if (!raw) return [];
-  const t = raw.toLowerCase();
-
-  // Combined stats first (checked before any single-stat word like "points" or "rebounds").
-  const isCombined =
-    /\+|&|\band\b|\bpra\b|\bhrr\b|\bpts\s*\/\s*reb|\bpoints.*rebounds|\bpoints.*assists|\brebounds.*assists|\brush.*rec/i.test(
-      t,
+  const table = STAT_EXACT_MAP[prefix];
+  if (!table) return [];
+  const raw = (stat || '').trim();
+  if (raw) {
+    const key = normalizeStatKey(raw);
+    return table[key] ? [table[key]] : [];
+  }
+  // If stat field was omitted, extract only the trailing stat phrase after a numeric line ("20+ Points" -> "points").
+  if (exactWording) {
+    const m = /(?:\bover\b|\bunder\b|\d+(?:\.\d+)?\+?)\s+([a-z0-9+\-\s]+)$/i.exec(
+      exactWording.trim(),
     );
-  if (isCombined) {
-    if (prefix === 'KXNBA') {
-      if (/\bpra\b|(point|pts).*(reb).*(ast)/i.test(t)) return ['KXNBAPRA'];
-      if (/(point|pts).*(reb)|^\s*pr\s*$/i.test(t) && !/ast/i.test(t)) return ['KXNBAPR'];
-      if (/(point|pts).*(ast)|^\s*pa\s*$/i.test(t) && !/reb/i.test(t)) return ['KXNBAPA'];
-      if (/(reb).*(ast)|^\s*ra\s*$/i.test(t) && !/(point|pts)/i.test(t)) return ['KXNBARA'];
+    if (m) {
+      const key = normalizeStatKey(m[1]);
+      return table[key] ? [table[key]] : [];
     }
-    if (
-      prefix === 'KXMLB' &&
-      (/\bhrr\b/i.test(t) || (/hit/i.test(t) && /run/i.test(t) && /rbi/i.test(t)))
-    )
-      return ['KXMLBHRR'];
-    return [];
-  }
-
-  // Exact single-stat mappings verified against Kalshi's live /series?category=Sports catalog.
-  if (prefix === 'KXNFL') {
-    if (/pass.*(td|touchdown)/i.test(t)) return ['KXNFLPASSTDS'];
-    if (/pass.*y(ar)?d/i.test(t)) return ['KXNFLPASSYDS'];
-    if (/pass.*att/i.test(t)) return ['KXNFLPASSATT'];
-    if (/pass.*comp|completion/i.test(t)) return ['KXNFLPASSCOMP'];
-    if (/interception|\bint\b/i.test(t)) return ['KXNFLPASSINT'];
-    if (/rush.*y(ar)?d/i.test(t)) return ['KXNFLRSHYDS'];
-    if (/rush.*att|carr(y|ies)/i.test(t)) return ['KXNFLRSHATT'];
-    if (/rec(eiving)?.*y(ar)?d/i.test(t)) return ['KXNFLRECYDS'];
-    if (/rec(eption)?s?\b|catch/i.test(t)) return ['KXNFLREC'];
-    if (/anytime.*(td|touchdown)|touchdown|\btd\b/i.test(t)) return ['KXNFLANYTD'];
-    return [];
-  }
-  if (prefix === 'KXNBA' || prefix === 'KXWNBA') {
-    if (/3-?p(oin)?t|three/i.test(t)) return [`${prefix}3PT`];
-    if (/rebound|\breb\b/i.test(t)) return [`${prefix}REB`];
-    if (/assist|\bast\b/i.test(t)) return [`${prefix}AST`];
-    if (prefix === 'KXNBA' && /steal|\bstl\b/i.test(t)) return ['KXNBASTL'];
-    if (prefix === 'KXNBA' && /block|\bblk\b/i.test(t)) return ['KXNBABLK'];
-    if (/point|\bpts\b/i.test(t)) return [`${prefix}PTS`];
-    return [];
-  }
-  if (prefix === 'KXNHL') {
-    if (/save/i.test(t)) return ['KXNHLSAVES'];
-    if (/assist|\bast\b/i.test(t)) return ['KXNHLAST'];
-    if (/point|\bpts\b/i.test(t)) return ['KXNHLPTS'];
-    if (/goal/i.test(t) && !/shot/i.test(t)) return ['KXNHLGOAL'];
-    return [];
-  }
-  if (prefix === 'KXMLB') {
-    if (/strikeout|\bks?\b|\bso\b/i.test(t)) return ['KXMLBKS'];
-    if (/home\s*run|\bhr\b/i.test(t)) return ['KXMLBHR'];
-    if (/total\s*base|\btb\b/i.test(t)) return ['KXMLBTB'];
-    if (/\brbi\b/i.test(t)) return ['KXMLBRBI'];
-    if (/\bhits?\b/i.test(t)) return ['KXMLBHIT'];
-    return [];
-  }
-  if (prefix === 'KXEPL') {
-    if (/assist/i.test(t)) return ['KXEPLAST'];
-    if (/goal/i.test(t)) return ['KXEPLANYGOAL'];
-    return [];
   }
   return [];
 }
@@ -1330,19 +1461,34 @@ async function fetchSeriesOpenEvents(
   if (cached) return cached;
   const api = (deps.kalshiApiUrl ?? config.kalshiApiUrl).replace(/\/+$/, '');
   const req = deps.request ?? fetch;
-  const data = await fetchJson(
-    `${api}/events?series_ticker=${encodeURIComponent(key)}&status=open&limit=100`,
-    req,
-    8000,
-    deps.signal,
-  );
-  const events = (data?.events ?? [])
-    .filter((e: any) => typeof e?.event_ticker === 'string')
-    .map((e: any) => ({
-      eventTicker: String(e.event_ticker).toUpperCase(),
-      title: String(e.title ?? ''),
-      subTitle: String(e.sub_title ?? ''),
-    }));
+  const seen = new Set<string>();
+  const events: { eventTicker: string; title: string; subTitle: string }[] = [];
+  let cursor = '';
+  // Follow pagination cursor (e.g. college basketball lists >150 open games at once).
+  for (let page = 0; page < 5; page++) {
+    const qs = cursor ? `&cursor=${encodeURIComponent(cursor)}` : '';
+    const data = await fetchJson(
+      `${api}/events?series_ticker=${encodeURIComponent(key)}&status=open&limit=100${qs}`,
+      req,
+      8000,
+      deps.signal,
+    );
+    const batch: any[] = data?.events ?? [];
+    for (const e of batch) {
+      if (typeof e?.event_ticker !== 'string') continue;
+      const ticker = String(e.event_ticker).toUpperCase();
+      if (seen.has(ticker)) continue;
+      seen.add(ticker);
+      events.push({
+        eventTicker: ticker,
+        title: String(e.title ?? ''),
+        subTitle: String(e.sub_title ?? ''),
+      });
+    }
+    const next = typeof data?.cursor === 'string' ? data.cursor : '';
+    if (!next || !batch.length) break;
+    cursor = next;
+  }
   seriesEventsCache.set(key, events, 180_000);
   return events;
 }
@@ -1500,7 +1646,8 @@ function gameMatchesTeams(
 ): boolean {
   if (!gameTeams.length) return false;
   const sides = splitGameSides(ev.title);
-  const subSides = splitGameSides(ev.subTitle.replace(/\([^)]*\)/g, ''));
+  const isNonPro = !!league && !PRO_LEAGUES.has(league);
+  const subSides = isNonPro ? null : splitGameSides(ev.subTitle.replace(/\([^)]*\)/g, ''));
   const side0 = `${sides?.[0] ?? ''} ${subSides?.[0] ?? ''}`.trim();
   const side1 = `${sides?.[1] ?? ''} ${subSides?.[1] ?? ''}`.trim();
 
@@ -1512,14 +1659,13 @@ function gameMatchesTeams(
     return direct || swapped;
   }
 
-  // Only one team known: require it to match at least one side (not both ambiguously if two sides exist).
-  const hay = `${ev.title} ${ev.subTitle}`;
+  // Only one team known: require it to match exactly one side.
   if (side0 && side1) {
     const m0 = textMatchesName(side0, gameTeams[0], league);
     const m1 = textMatchesName(side1, gameTeams[0], league);
     return m0 !== m1;
   }
-  return textMatchesName(hay, gameTeams[0], league);
+  return textMatchesName(ev.title, gameTeams[0], league);
 }
 
 function prefixToLeague(prefix: string): string | null {
@@ -1620,13 +1766,19 @@ export async function findKalshiCandidates(
     if (per === null) return []; // Unrecognized period never degrades into full game.
     if (!gameTeams.length) return [];
 
+    // If a league is explicitly stated on the bet slip but unrecognized (e.g. PWHL, NCAA Hockey, College Baseball),
+    // NEVER fall back to searching the 6 US major leagues!
+    const hasUnrecognizedLeague = !!bet.league && !league;
     const prefixes = league
       ? [LEAGUE_PREFIX[league]]
-      : ['KXNFL', 'KXNBA', 'KXNHL', 'KXMLB', 'KXNCAAMB', 'KXNCAAF'];
+      : hasUnrecognizedLeague
+        ? []
+        : ['KXNFL', 'KXNBA', 'KXNHL', 'KXMLB', 'KXNCAAMB', 'KXNCAAF'];
 
     type MatchedGame = {
       prefix: string;
       eventTicker: string;
+      gameTitle: string;
       eventDate: string | null;
       diff: number | null;
     };
@@ -1639,18 +1791,29 @@ export async function findKalshiCandidates(
         if (!gameMatchesTeams(ev, gameTeams, pLeague)) continue;
         const evDate = parseEventDate(ev.eventTicker);
         const diff = bet.eventDate && evDate ? dayDiff(bet.eventDate, evDate) : null;
-        matchedGames.push({ prefix, eventTicker: ev.eventTicker, eventDate: evDate, diff });
+        matchedGames.push({
+          prefix,
+          eventTicker: ev.eventTicker,
+          gameTitle: ev.title,
+          eventDate: evDate,
+          diff,
+        });
       }
     });
 
     // Strict date filtering: if bet.eventDate is known, require exact day (diff 0) or unique 1-day timezone neighbor.
+    // If undated and >1 open game matches (same teams on multiple dates, or same cities across leagues), mark ambiguous!
     let chosenGame: MatchedGame | null = null;
+    let ambiguousGame = false;
     if (matchedGames.length) {
       if (bet.eventDate) {
         const exactDay = matchedGames.filter((g) => g.diff === 0);
         if (exactDay.length === 1) {
           chosenGame = exactDay[0];
-        } else if (exactDay.length === 0) {
+        } else if (exactDay.length > 1) {
+          chosenGame = exactDay[0];
+          ambiguousGame = true;
+        } else {
           const nearDay = matchedGames.filter((g) => g.diff === 1);
           if (nearDay.length === 1) chosenGame = nearDay[0];
           // diff > 1 (e.g. finished game from last week vs next week's game) -> strictly NO match!
@@ -1658,11 +1821,11 @@ export async function findKalshiCandidates(
       } else if (matchedGames.length === 1) {
         chosenGame = matchedGames[0];
       } else {
-        // Multiple upcoming games for the same teams with no date on slip -> pick earliest only if dates are distinct.
         const sorted = [...matchedGames].sort((a, b) =>
           (a.eventDate || '9999').localeCompare(b.eventDate || '9999'),
         );
         chosenGame = sorted[0];
+        ambiguousGame = true;
       }
     }
 
@@ -1686,16 +1849,30 @@ export async function findKalshiCandidates(
         if (targetSeries.some((s) => rel.startsWith(`${s}-`))) eventTickersToFetch.add(rel);
       }
       await parallelLimit([...eventTickersToFetch].slice(0, 6), 4, async (evTicker) => {
-        add(await fetchEventMarkets(evTicker, deps));
+        const list = await fetchEventMarkets(evTicker, deps);
+        add(
+          list.map((c) => ({
+            ...c,
+            eventTitle: chosenGame!.gameTitle || c.eventTitle,
+            eventDate: chosenGame!.eventDate || c.eventDate,
+            ...(ambiguousGame ? { ambiguousGame: true } : {}),
+          })),
+        );
       });
       return [...found.values()];
     }
 
-    // Fallback: scan cached Sports milestones ONLY when no major-league series matched (soccer, tennis, etc.).
+    // Fallback: scan cached Sports milestones ONLY for non-major sports (e.g. soccer, tennis).
+    // Never let an unrecognized league (PWHL, NCAA Hockey, College Baseball) match a major US league milestone!
     if (bet.market === 'player_stat') return [];
     const milestones = await fetchSportsMilestones(deps);
     const matchingMilestones = milestones
       .filter((m) => {
+        if (hasUnrecognizedLeague && m.league) {
+          const msNorm = normalizeLeague(m.league);
+          if (msNorm && ['nfl', 'nba', 'nhl', 'mlb', 'ncaamb', 'ncaafb'].includes(msNorm))
+            return false;
+        }
         const sides = splitGameSides(m.title);
         if (gameTeams.length >= 2 && sides) {
           const direct =
@@ -1718,11 +1895,20 @@ export async function findKalshiCandidates(
 
     const bestMs = matchingMilestones[0];
     if (bestMs) {
+      const msAmbiguous = !bet.eventDate && matchingMilestones.length > 1;
       const relEvents = bestMs.relatedEvents.filter((rel) =>
         milestoneSeriesMatches(rel, bet.market, per),
       );
       await parallelLimit(relEvents.slice(0, 4), 4, async (ev) => {
-        add(await fetchEventMarkets(ev, deps));
+        const list = await fetchEventMarkets(ev, deps);
+        add(
+          list.map((c) => ({
+            ...c,
+            eventTitle: bestMs.title || c.eventTitle,
+            eventDate: bestMs.startDate ? bestMs.startDate.slice(0, 10) : c.eventDate,
+            ...(msAmbiguous ? { ambiguousGame: true } : {}),
+          })),
+        );
       });
     }
     return [...found.values()];

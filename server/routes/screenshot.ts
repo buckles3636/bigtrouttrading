@@ -133,8 +133,20 @@ export function screenshotRoutes(app: FastifyInstance, allowedOrigins: ReadonlyS
             .code(429)
             .header('Retry-After', '5')
             .send({ error: 'Other screenshots are being read. Try again in a moment.' });
+        // If the socket closed during await currentUser(req), never take a slot (onRequestAbort already fired).
+        if (req.raw.destroyed || req.raw.aborted || req.socket?.destroyed || reply.raw.destroyed)
+          return;
         activeReads++;
         admitted.add(req);
+        const onPreHandlerClose = () => {
+          if (!inHandler.has(req)) release(req);
+        };
+        reply.raw.once('close', onPreHandlerClose);
+        req.raw.once('aborted', onPreHandlerClose);
+        if (req.raw.destroyed || req.raw.aborted || req.socket?.destroyed || reply.raw.destroyed) {
+          release(req);
+          return;
+        }
         // Allow enough socket time for OpenAI vision + Kalshi matching.
         req.raw.setTimeout(95_000);
       },
@@ -177,6 +189,14 @@ export function screenshotRoutes(app: FastifyInstance, allowedOrigins: ReadonlyS
           trades,
           warnings: extracted.warnings,
           quota,
+          holdings: portfolio.holdings
+            .filter((h) => Number(h.quantity) > 0)
+            .map((h) => ({
+              id: h.instrument.id,
+              providerId: h.instrument.providerId,
+              outcome: h.instrument.outcome ?? null,
+              quantity: h.quantity,
+            })),
         };
       } finally {
         reply.raw.off('close', onClose);

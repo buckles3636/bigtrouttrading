@@ -7,6 +7,8 @@ import { loadConfig } from '../server/config.ts';
 import {
   clearKalshiSearchCache,
   desiredSeriesForGame,
+  normalizeLeague,
+  statSeriesFor,
   textMatchesName,
   type KalshiCandidate,
 } from '../server/kalshi-search.ts';
@@ -86,6 +88,7 @@ const cand = (
   ticker,
   eventTicker: 'KXNFLSPREAD-27JAN02WASJAC',
   eventTitle: 'Washington vs Jacksonville: Spread',
+  eventDate: null,
   seriesTicker: 'KXNFLSPREAD',
   title: `Jacksonville wins by over ${floorStrike} points`,
   yesLabel: `Jacksonville wins by over ${floorStrike} points`,
@@ -1278,4 +1281,488 @@ test('buildReviewCards enforces cash-out full sizing, odds-vs-payout check, sell
   const zonedT = parseExtractedTime('Jan 1, 2026 7:05 PM EST');
   assert.equal(zonedT.executedAt, '2026-01-02T00:05:00.000Z');
   assert.equal(zonedT.executedLocal, null);
+});
+
+test('college whole-school matching, cursor pagination, league isolation, strict stat allowlist, AI side/year checks, undated ambiguity, and signed duplicates', async () => {
+  // Blocking 1 + Minor 11: college whole-school comparison & dot normalization
+  assert.equal(textMatchesName('Westminster (UT) vs Utah St.', 'Utah', 'NCAAMB'), false);
+  assert.equal(textMatchesName('Westminster (UT) vs Utah St.', 'Utah State', 'NCAAMB'), true);
+  assert.equal(textMatchesName('USC vs Indiana', 'Indiana State', 'NCAAMB'), false);
+  assert.equal(textMatchesName('Texas Tech vs Cincinnati', 'Texas', 'NCAAMB'), false);
+  assert.equal(
+    textMatchesName('Louisiana-Monroe vs Coastal Carolina', 'South Carolina', 'NCAAMB'),
+    false,
+  );
+  assert.equal(textMatchesName('North Carolina A&T vs Hampton', 'North Carolina', 'NCAAMB'), false);
+  assert.equal(textMatchesName('Miami (OH) vs Ball St.', 'Miami', 'NCAAMB'), false);
+  assert.equal(textMatchesName('Houston vs Baylor', 'Houston Christian', 'NCAAMB'), false);
+  assert.equal(textMatchesName('Duke vs North Carolina', 'Duke', 'NCAAMB'), true);
+  assert.equal(textMatchesName('St. Louis wins by over 1.5', 'St. Louis Blues', 'NHL'), true);
+
+  // Blocking 2: league normalization
+  assert.equal(normalizeLeague("NCAA Women's Basketball"), 'ncaawb');
+  assert.equal(normalizeLeague("Women's College Basketball"), 'ncaawb');
+  assert.equal(normalizeLeague('PWHL'), null);
+  assert.equal(normalizeLeague('NCAA Hockey'), null);
+  assert.equal(normalizeLeague('College Baseball'), null);
+  assert.equal(normalizeLeague('College Basketball'), 'ncaamb');
+
+  // Blocking 3: strict stat allowlist rejects modified/similar stats
+  for (const [prefix, badStat] of [
+    ['KXNFL', 'First Touchdown Scorer'],
+    ['KXNFL', 'Longest Rush Yards'],
+    ['KXNFL', 'Longest Reception'],
+    ['KXNBA', 'Fantasy Points'],
+    ['KXNBA', '3-Point Attempts'],
+    ['KXNBA', 'Double-Double'],
+    ['KXNHL', 'Power Play Points'],
+  ]) {
+    assert.deepEqual(
+      statSeriesFor(prefix, badStat, null),
+      [],
+      `${prefix} ${badStat} must not match`,
+    );
+  }
+  assert.deepEqual(statSeriesFor('KXNBA', '3-Pointers Made', null), ['KXNBA3PT']);
+  assert.deepEqual(statSeriesFor('KXNBA', 'Points + Rebounds', null), ['KXNBAPR']);
+
+  // Blocking 1 cursor pagination + Blocking 2 unrecognized league + Blocking 4 AI checks + Blocking 5 undated ambiguity
+  const mkMkt = (ev: string, t: string, title: string, f: number | null, custom: any = null) => ({
+    ticker: `${ev}-${t}`,
+    event_ticker: ev,
+    title,
+    yes_sub_title: title,
+    status: 'active',
+    result: '',
+    strike_type: f === null ? 'structured' : 'greater',
+    floor_strike: f,
+    custom_strike: custom,
+    yes_bid_dollars: '0.50',
+    yes_ask_dollars: '0.50',
+    no_bid_dollars: '0.50',
+    no_ask_dollars: '0.50',
+  });
+  const baseLeg = (x: any) => ({
+    exactWording: null,
+    teamsOrPlayer: [],
+    pickedTeamOrPlayer: null,
+    league: null,
+    market: null,
+    stat: null,
+    period: null,
+    line: null,
+    overUnder: null,
+    side: null,
+    eventDate: null,
+    symbol: null,
+    ...x,
+  });
+
+  // Cursor pagination: game on page 2 of KXNCAAMBGAME is found!
+  clearKalshiSearchCache();
+  const pagedReq = (async (u: any) => {
+    const url = new URL(String(u));
+    if (
+      url.pathname.endsWith('/events') &&
+      url.searchParams.get('series_ticker') === 'KXNCAAMBGAME'
+    ) {
+      if (!url.searchParams.get('cursor'))
+        return Response.json({
+          events: [
+            { event_ticker: 'KXNCAAMBGAME-27JAN02AAABBB', title: 'Alpha vs Beta', sub_title: '' },
+          ],
+          cursor: 'page2',
+        });
+      return Response.json({
+        events: [
+          { event_ticker: 'KXNCAAMBGAME-27JAN02UTAHUCF', title: 'Utah vs UCF', sub_title: '' },
+        ],
+        cursor: '',
+      });
+    }
+    if (url.pathname.endsWith('/events/KXNCAAMBGAME-27JAN02UTAHUCF'))
+      return Response.json({
+        event: { title: 'Utah vs UCF', series_ticker: 'KXNCAAMBGAME' },
+        markets: [mkMkt('KXNCAAMBGAME-27JAN02UTAHUCF', 'UTAH', 'Utah wins?', null)],
+      });
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+  const paged = await matchKalshiLeg(
+    baseLeg({
+      league: 'NCAAMB',
+      market: 'winner',
+      teamsOrPlayer: ['Utah'],
+      pickedTeamOrPlayer: 'Utah',
+      eventDate: '2027-01-02',
+    }),
+    { kalshiApiUrl: 'http://k/v2', kalshiSearchUrl: '', request: pagedReq },
+  );
+  assert.equal(paged.ticker, 'KXNCAAMBGAME-27JAN02UTAHUCF-UTAH');
+  assert.equal(paged.eventSummary, 'Utah vs UCF · 2027-01-02');
+
+  // Blocking 2: PWHL Boston vs Toronto never falls back to NHL!
+  clearKalshiSearchCache();
+  const nhlReq = (async (u: any) => {
+    const url = new URL(String(u));
+    if (url.searchParams.get('series_ticker') === 'KXNHLGAME')
+      return Response.json({
+        events: [
+          { event_ticker: 'KXNHLGAME-27JAN02BOSTOR', title: 'Boston vs Toronto', sub_title: '' },
+        ],
+      });
+    if (url.pathname.endsWith('/events/KXNHLGAME-27JAN02BOSTOR'))
+      return Response.json({
+        event: { title: 'Boston vs Toronto' },
+        markets: [mkMkt('KXNHLGAME-27JAN02BOSTOR', 'BOS', 'Boston wins?', null)],
+      });
+    return Response.json({ milestones: [] });
+  }) as typeof fetch;
+  const pwhl = await matchKalshiLeg(
+    baseLeg({
+      league: 'PWHL',
+      market: 'winner',
+      teamsOrPlayer: ['Boston', 'Toronto'],
+      pickedTeamOrPlayer: 'Boston',
+      eventDate: '2027-01-02',
+    }),
+    { kalshiApiUrl: 'http://k/v2', kalshiSearchUrl: '', request: nhlReq },
+  );
+  assert.equal(pwhl.matchQuality, 'none');
+
+  // Blocking 4: AI wrong side, wrong year, decimal strike mismatch, and line with market=null
+  const mkAiWorld = (games: any, events: any, ai: any) => {
+    clearKalshiSearchCache();
+    const request = (async (u: any) => {
+      const url = new URL(String(u));
+      if (url.hostname === 'ai.local')
+        return Response.json({
+          status: 'completed',
+          output: [
+            { type: 'message', content: [{ type: 'output_text', text: JSON.stringify(ai) }] },
+          ],
+        });
+      const s = url.searchParams.get('series_ticker');
+      if (url.pathname.endsWith('/events') && s) return Response.json({ events: games[s] ?? [] });
+      const id = decodeURIComponent(url.pathname.split('/').pop()!);
+      if (events[id])
+        return Response.json({
+          event: { title: id, series_ticker: id.split('-')[0] },
+          markets: events[id],
+        });
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+    return {
+      kalshiApiUrl: 'http://k/v2',
+      kalshiSearchUrl: '',
+      request,
+      openai: { apiKey: 'x', apiUrl: 'http://ai.local/r', request },
+    };
+  };
+  const ng = {
+    KXNFLGAME: [
+      {
+        event_ticker: 'KXNFLGAME-27JAN10WASJAC',
+        title: 'Washington vs Jacksonville',
+        sub_title: '',
+      },
+    ],
+  };
+  const b4a = await matchKalshiLeg(
+    baseLeg({
+      market: 'period',
+      period: '1H',
+      league: 'NFL',
+      teamsOrPlayer: ['Washington Commanders', 'Jacksonville Jaguars'],
+      overUnder: 'under',
+      line: 23.5,
+      eventDate: '2027-01-10',
+    }),
+    mkAiWorld(
+      ng,
+      {
+        'KXNFL1HTOTAL-27JAN10WASJAC': [
+          mkMkt('KXNFL1HTOTAL-27JAN10WASJAC', '24', '1H over 23.5', 23.5),
+        ],
+      },
+      { ticker: 'KXNFL1HTOTAL-27JAN10WASJAC-24', outcome: 'yes', reason: '' },
+    ),
+  );
+  assert.equal(b4a.matchQuality, 'none');
+
+  const b4b = await matchKalshiLeg(
+    baseLeg({
+      market: 'future',
+      league: 'NFL',
+      pickedTeamOrPlayer: 'Kansas City Chiefs',
+      exactWording: 'Kansas City Chiefs to win 2027 Super Bowl',
+    }),
+    mkAiWorld(
+      { KXSB: [{ event_ticker: 'KXSB-28', title: 'Super Bowl 2028', sub_title: '' }] },
+      { 'KXSB-28': [mkMkt('KXSB-28', 'KC', 'Will Kansas City win the 2028 Super Bowl?', null)] },
+      { ticker: 'KXSB-28-KC', outcome: 'yes', reason: '' },
+    ),
+  );
+  assert.equal(b4b.matchQuality, 'none');
+
+  const b4c = await matchKalshiLeg(
+    baseLeg({
+      market: 'future',
+      league: 'NFL',
+      side: 'no',
+      pickedTeamOrPlayer: 'Kansas City Chiefs',
+      exactWording: 'Will Kansas City win the 2027 Super Bowl? No',
+    }),
+    mkAiWorld(
+      { KXSB: [{ event_ticker: 'KXSB-27', title: 'Super Bowl 2027', sub_title: '' }] },
+      { 'KXSB-27': [mkMkt('KXSB-27', 'KC', 'Will Kansas City win the 2027 Super Bowl?', null)] },
+      { ticker: 'KXSB-27-KC', outcome: 'yes', reason: '' },
+    ),
+  );
+  assert.equal(b4c.matchQuality, 'none');
+
+  const b4d = await matchKalshiLeg(
+    baseLeg({
+      market: null,
+      league: 'NFL',
+      teamsOrPlayer: ['Washington Commanders', 'Jacksonville Jaguars'],
+      pickedTeamOrPlayer: 'Jacksonville Jaguars',
+      line: -3.5,
+      eventDate: '2027-01-10',
+    }),
+    mkAiWorld(
+      ng,
+      {
+        'KXNFLGAME-27JAN10WASJAC': [
+          mkMkt('KXNFLGAME-27JAN10WASJAC', 'JAC', 'Jacksonville wins?', null),
+        ],
+      },
+      { ticker: 'KXNFLGAME-27JAN10WASJAC-JAC', outcome: 'yes', reason: '' },
+    ),
+  );
+  assert.equal(b4d.matchQuality, 'none');
+
+  // Blocking 5: Undated bet with two open meetings returns 'check' (never 'exact'), unticked, with eventSummary!
+  const twoGames = {
+    KXNBAGAME: [
+      { event_ticker: 'KXNBAGAME-27JAN02UTAOKC', title: 'Utah vs Oklahoma City', sub_title: '' },
+      { event_ticker: 'KXNBAGAME-27JAN04UTAOKC', title: 'Utah vs Oklahoma City', sub_title: '' },
+    ],
+  };
+  const b5 = await matchKalshiLeg(
+    baseLeg({
+      market: 'spread',
+      league: 'NBA',
+      teamsOrPlayer: ['Utah Jazz', 'Oklahoma City Thunder'],
+      pickedTeamOrPlayer: 'Oklahoma City Thunder',
+      line: -3.5,
+    }),
+    mkAiWorld(
+      twoGames,
+      {
+        'KXNBASPREAD-27JAN02UTAOKC': [
+          mkMkt('KXNBASPREAD-27JAN02UTAOKC', 'OKC4', 'Oklahoma City wins by over 3.5', 3.5, {
+            basketball_team: 'OKC',
+          }),
+        ],
+      },
+      null,
+    ),
+  );
+  assert.equal(b5.matchQuality, 'check');
+  assert.equal(b5.ambiguousGame, true);
+  assert.equal(b5.eventSummary, 'Utah vs Oklahoma City · 2027-01-02');
+
+  // Minor 7 + Minor 10: Selling a position bought on the tape is NOT a duplicate; two matching whole-line holdings warn!
+  const aaplInst = {
+    id: 'stock:alpaca:AAPL',
+    label: 'AAPL',
+    kind: 'stock' as const,
+    multiplier: '1',
+    currency: 'USD' as const,
+    provider: 'alpaca' as const,
+    providerId: 'AAPL',
+  };
+  const w1 = buildLegInstrument({
+    legs: [{ ticker: 'SP-4', outcome: 'yes', tie: { ticker: 'SP-3', outcome: 'yes' } }],
+    stakeBack: '0.50',
+  });
+  const w2 = buildLegInstrument({
+    legs: [{ ticker: 'SP-4', outcome: 'yes', tie: { ticker: 'SP-3', outcome: 'yes' } }],
+    stakeBack: '0.55',
+  });
+  const buyEvt: Event = {
+    id: 'e-buy',
+    userId: 'u',
+    publishedAt: '2027-01-01T00:00:00Z',
+    data: {
+      type: 'trade',
+      instrument: aaplInst,
+      quantity: '5',
+      price: '190',
+      fee: '0',
+      platform: 'Robinhood',
+      executedAt: '2027-01-01T00:00:00Z',
+      note: '',
+    },
+  };
+  const sellCards = await buildReviewCards(
+    [
+      {
+        ...baseLeg({}),
+        app: 'Robinhood',
+        action: 'sell',
+        type: 'stock',
+        symbol: 'AAPL',
+        optionExpiry: null,
+        optionStrike: null,
+        optionType: null,
+        stake: null,
+        odds: null,
+        payout: null,
+        toWin: null,
+        quantity: 5,
+        price: 200,
+        fee: 0,
+        time: '2027-01-01T12:00:00Z',
+        status: 'open',
+        bonusBet: false,
+        legs: [],
+      },
+      {
+        ...baseLeg({
+          market: 'spread',
+          league: 'NFL',
+          teamsOrPlayer: ['Washington Commanders', 'Jacksonville Jaguars'],
+          pickedTeamOrPlayer: 'Jaguars',
+          line: -3,
+          eventDate: '2027-01-10',
+        }),
+        app: 'DraftKings',
+        action: null,
+        type: 'sports_bet',
+        optionExpiry: null,
+        optionStrike: null,
+        optionType: null,
+        stake: 50,
+        odds: -110,
+        payout: 70,
+        toWin: null,
+        quantity: null,
+        price: null,
+        fee: 0,
+        time: '2027-01-01T12:00:00Z',
+        status: 'cashed_out',
+        bonusBet: false,
+        legs: [],
+      },
+    ],
+    {
+      ownEvents: [buyEvt],
+      holdings: [
+        { instrument: aaplInst, quantity: '5', quote: null },
+        { instrument: w1, quantity: '95.45', quote: null },
+        { instrument: w2, quantity: '50', quote: null },
+      ],
+      alpacaConfigured: true,
+    },
+    mkAiWorld(
+      ng,
+      {
+        'KXNFLSPREAD-27JAN10WASJAC': [
+          mkMkt('KXNFLSPREAD-27JAN10WASJAC', 'JAC4', 'Jacksonville wins by over 3.5', 3.5, {
+            football_team: 'JAC',
+          }),
+          mkMkt('KXNFLSPREAD-27JAN10WASJAC', 'JAC3', 'Jacksonville wins by over 2.5', 2.5, {
+            football_team: 'JAC',
+          }),
+        ],
+      },
+      null,
+    ),
+  );
+  // Selling 5 AAPL bought on the tape is NOT flagged as duplicate!
+  assert.equal(sellCards[0].selected, true);
+  assert.equal(sellCards[0].warnings.length, 0);
+  // Two matching whole-line holdings on the same legs warn & untick!
+  const dupTicketHoldings = await buildReviewCards(
+    [
+      {
+        ...baseLeg({
+          market: 'spread',
+          league: 'NFL',
+          teamsOrPlayer: ['Washington Commanders', 'Jacksonville Jaguars'],
+          pickedTeamOrPlayer: 'Jaguars',
+          line: -3,
+          eventDate: '2027-01-10',
+        }),
+        app: 'DraftKings',
+        action: null,
+        type: 'sports_bet',
+        optionExpiry: null,
+        optionStrike: null,
+        optionType: null,
+        stake: 50,
+        odds: -110,
+        payout: 70,
+        toWin: null,
+        quantity: null,
+        price: null,
+        fee: 0,
+        time: '2027-01-01T12:00:00Z',
+        status: 'cashed_out',
+        bonusBet: false,
+        legs: [],
+      },
+    ],
+    {
+      ownEvents: [],
+      holdings: [
+        {
+          instrument: buildLegInstrument({
+            legs: [
+              {
+                ticker: 'KXNFLSPREAD-27JAN10WASJAC-JAC4',
+                outcome: 'yes',
+                tie: { ticker: 'KXNFLSPREAD-27JAN10WASJAC-JAC3', outcome: 'yes' },
+              },
+            ],
+            stakeBack: '0.50',
+          }),
+          quantity: '95.45',
+          quote: null,
+        },
+        {
+          instrument: buildLegInstrument({
+            legs: [
+              {
+                ticker: 'KXNFLSPREAD-27JAN10WASJAC-JAC4',
+                outcome: 'yes',
+                tie: { ticker: 'KXNFLSPREAD-27JAN10WASJAC-JAC3', outcome: 'yes' },
+              },
+            ],
+            stakeBack: '0.55',
+          }),
+          quantity: '50',
+          quote: null,
+        },
+      ],
+      alpacaConfigured: true,
+    },
+    mkAiWorld(
+      ng,
+      {
+        'KXNFLSPREAD-27JAN10WASJAC': [
+          mkMkt('KXNFLSPREAD-27JAN10WASJAC', 'JAC4', 'Jacksonville wins by over 3.5', 3.5, {
+            football_team: 'JAC',
+          }),
+          mkMkt('KXNFLSPREAD-27JAN10WASJAC', 'JAC3', 'Jacksonville wins by over 2.5', 2.5, {
+            football_team: 'JAC',
+          }),
+        ],
+      },
+      null,
+    ),
+  );
+  assert.equal(dupTicketHoldings[0].selected, false);
+  assert.ok(dupTicketHoldings[0].warnings.some((w) => /more than one open ticket/.test(w)));
 });

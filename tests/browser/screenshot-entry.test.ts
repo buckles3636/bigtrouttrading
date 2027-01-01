@@ -317,6 +317,14 @@ describe('screenshot entry UI', () => {
           json: {
             warnings: [],
             quota: { dailyLimit: 20, used: 1, remaining: 19 },
+            holdings: [
+              {
+                id: 'kalshi:KXNFLSPREAD-JAC5:yes',
+                providerId: 'KXNFLSPREAD-JAC5',
+                outcome: 'yes',
+                quantity: '25',
+              },
+            ],
             trades: [
               // C11 & C12: whole-number line with real contract + tie names, and a fee
               {
@@ -326,6 +334,7 @@ describe('screenshot entry UI', () => {
                 kind: 'prediction',
                 platform: 'DraftKings',
                 bet: 'Jaguars -3',
+                eventSummary: 'Washington vs Jacksonville · 2027-01-10',
                 matchQuality: 'exact',
                 closestNote: null,
                 instrument: {
@@ -371,6 +380,7 @@ describe('screenshot entry UI', () => {
                     ticker: 'KXNFLSPREAD-JAC4',
                     outcome: 'yes',
                     title: 'Jacksonville wins by over 3.5 points',
+                    eventSummary: 'Washington vs Jacksonville · 2027-01-10',
                     yesAsk: '0.53',
                     noAsk: '0.48',
                     yesBid: '0.51',
@@ -526,6 +536,57 @@ describe('screenshot entry UI', () => {
                   platform: 'Robinhood',
                 },
               },
+              // Minor 9: Unmatched sell card -> choosing held contract recalculates maxSellQuantity and unblocks!
+              {
+                id: 'card-unmatched-sell',
+                selected: false,
+                action: 'sell',
+                kind: 'prediction',
+                platform: 'DraftKings',
+                bet: 'Jaguars -4.5',
+                eventSummary: null,
+                matchQuality: 'none',
+                closestNote: null,
+                instrument: null,
+                quantity: '20',
+                price: '0.60',
+                fee: '0',
+                leverage: '',
+                stake: '',
+                payout: '',
+                odds: '',
+                executedAt: new Date().toISOString(),
+                executedLocal: null,
+                maxSellQuantity: '0',
+                livePrice: null,
+                liveSource: null,
+                status: 'open',
+                bonusBet: false,
+                alreadyDecided: false,
+                warnings: [
+                  'No matching Kalshi contract found. Choose one below or enter by hand.',
+                  'No matching open holding found to sell.',
+                ],
+                missingFields: ['contract'],
+                legs: [],
+                alternatives: [
+                  {
+                    ticker: 'KXNFLSPREAD-JAC5',
+                    title: 'Jacksonville wins by over 4.5 points',
+                    yesLabel: 'Jacksonville wins by over 4.5 points',
+                    yesAsk: '0.60',
+                    noAsk: '0.41',
+                  },
+                ],
+                prefill: {
+                  kind: 'prediction',
+                  symbol: '',
+                  side: 'sell',
+                  price: '0.60',
+                  quantity: '20',
+                  platform: 'DraftKings',
+                },
+              },
             ],
           },
         });
@@ -546,8 +607,9 @@ describe('screenshot entry UI', () => {
     });
     await page.getByRole('button', { name: /Read screenshot/ }).click();
 
-    // C12: Whole-number card names both the main contract AND the tie contract, and shows fee in preview
+    // C12 + Blocking 5: Whole-number card names both contract, matchup/date, tie contract, and fee
     await expect(page.getByText(/Jacksonville wins by over 3\.5 points/)).toBeVisible();
+    await expect(page.getByText(/Washington vs Jacksonville · 2027-01-10/)).toBeVisible();
     await expect(
       page.getByText(/Tie contract:.*Jacksonville wins by over 2\.5 points/),
     ).toBeVisible();
@@ -556,6 +618,14 @@ describe('screenshot entry UI', () => {
     // B9: Oversell card checkbox is disabled until quantity is reduced
     const oversellCard = page.locator('.review-card').nth(2);
     await expect(oversellCard.locator('input[type="checkbox"]')).toBeDisabled();
+
+    // Minor 9: Unmatched sell card starts disabled, then picking held contract unblocks & selects it!
+    const unmatchedSellCard = page.locator('.review-card').nth(3);
+    await expect(unmatchedSellCard.locator('input[type="checkbox"]')).toBeDisabled();
+    await unmatchedSellCard.getByRole('button', { name: 'Choose another contract' }).click();
+    await unmatchedSellCard.locator('.contract-row button', { hasText: 'YES' }).click();
+    await expect(unmatchedSellCard.locator('input[type="checkbox"]')).toBeEnabled();
+    await expect(unmatchedSellCard.locator('input[type="checkbox"]')).toBeChecked();
 
     // C11: Manually switching contract changes badge to "Chosen", drops tie promise, and preserves card.bet!
     const wholeCard = page.locator('.review-card').nth(0);
@@ -570,11 +640,11 @@ describe('screenshot entry UI', () => {
     await parlayCard.locator('.contract-row button', { hasText: 'YES' }).click();
     await expect(parlayCard.locator('.review-badge')).toHaveText('Chosen');
 
-    // Publish both ready cards (whole->chosen single + fixed 2-leg parlay)
-    await page.getByRole('button', { name: /Publish 2 trades to the tape/ }).click();
+    // Publish all 3 ready cards (whole->chosen single + fixed 2-leg parlay + unblocked sell)
+    await page.getByRole('button', { name: /Publish 3 trades to the tape/ }).click();
     await page.locator('.modal').waitFor({ state: 'detached' });
 
-    assert.equal(postedEvents.length, 2);
+    assert.equal(postedEvents.length, 3);
     // C11: Real bet preserved on chosen single contract, fee preserved
     assert.equal(postedEvents[0].data.bet, 'Jaguars -3');
     assert.equal(postedEvents[0].data.fee, '1.5');
@@ -582,6 +652,8 @@ describe('screenshot entry UI', () => {
     // C14: Parlay posted with both legs
     assert.equal(postedEvents[1].data.instrument.legs.length, 2);
     assert.equal(postedEvents[1].data.instrument.legs[1].ticker, 'KXNHLGAME-BOS');
+    // Minor 9: Unblocked sell posted as negative quantity
+    assert.equal(postedEvents[2].data.quantity, '-20');
     await page.close();
   });
 });
