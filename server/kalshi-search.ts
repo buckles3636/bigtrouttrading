@@ -499,7 +499,7 @@ const KNOWN_SERIES_HINTS: [RegExp, string[]][] = [
   [/nba\s*(champ|finals)/i, ['KXNBA']],
   [/stanley\s*cup|nhl\s*champ/i, ['KXNHL']],
   [/world\s*series|mlb\s*champ/i, ['KXMLB']],
-  [/fed(eral\s*reserve)?.*(rate|cut|hike|fomc)/i, ['KXFED', 'KXFEDDECISION']],
+  [/fed(eral\s*reserve)?.*(decision|rate|cut|hike|fomc)/i, ['KXFEDDECISION', 'KXFED']],
   [/\bcpi\b|inflation/i, ['KXCPI', 'KXCPIYOY']],
   [/\bgdp\b|recession/i, ['KXGDP', 'KXRECSSNBER']],
   [/bitcoin|\bbtc\b/i, ['KXBTC', 'KXBTCD', 'KXBTCMAXY']],
@@ -700,12 +700,26 @@ export async function findKalshiCandidates(
     for (const s of scored) seriesToTry.add(s.ticker);
   }
 
+  const queryWords = normText(queryText)
+    .split(' ')
+    .filter(
+      (w) => w.length >= 3 && !['will', 'the', 'win', 'over', 'under', 'for', 'and'].includes(w),
+    );
   await parallelLimit([...eventsToTry].slice(0, 4), 4, async (ev) => {
     add(await fetchEventMarkets(ev, deps));
   });
   await parallelLimit([...seriesToTry].slice(0, 4), 4, async (series) => {
     const openEvents = await fetchSeriesOpenEvents(series, deps);
-    await parallelLimit(openEvents.slice(0, 3), 4, async (ev) =>
+    const ranked = [...openEvents].sort((a, b) => {
+      const sa = queryWords.filter((w) =>
+        normText(`${a.title} ${a.subTitle} ${a.eventTicker}`).includes(w),
+      ).length;
+      const sb = queryWords.filter((w) =>
+        normText(`${b.title} ${b.subTitle} ${b.eventTicker}`).includes(w),
+      ).length;
+      return sb - sa;
+    });
+    await parallelLimit(ranked.slice(0, 3), 4, async (ev) =>
       add(await fetchEventMarkets(ev.eventTicker, deps)),
     );
   });

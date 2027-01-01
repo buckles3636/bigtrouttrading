@@ -558,3 +558,129 @@ test('buildReviewCards flags duplicates, bonus bets, decided bets, wrong side, a
   assert.equal(cards[3].instrument?.id, wholeHeld.id);
   assert.equal(cards[3].instrument?.stakeBack, wholeHeld.stakeBack);
 });
+
+test('buildReviewCards inherits parent matchup context into SGP player-prop legs', async () => {
+  clearKalshiSearchCache();
+  const fakeKalshi = (async (url: any) => {
+    const u = String(url);
+    if (u.includes('series_ticker=KXNBAGAME'))
+      return Response.json({
+        events: [{ event_ticker: 'KXNBAGAME-27JAN01SASWAS', title: 'San Antonio vs Washington' }],
+      });
+    if (u.includes('events/KXNBASPREAD-27JAN01SASWAS'))
+      return Response.json({
+        event: { title: 'San Antonio vs Washington: Spread', series_ticker: 'KXNBASPREAD' },
+        markets: [
+          {
+            ticker: 'KXNBASPREAD-27JAN01SASWAS-SAS8',
+            event_ticker: 'KXNBASPREAD-27JAN01SASWAS',
+            yes_sub_title: 'San Antonio wins by over 7.5 points',
+            status: 'active',
+            result: '',
+            floor_strike: 7.5,
+            strike_type: 'greater',
+            custom_strike: { basketball_team: 'sas' },
+            yes_bid_dollars: '0.64',
+            yes_ask_dollars: '0.66',
+            no_bid_dollars: '0.34',
+            no_ask_dollars: '0.36',
+          },
+        ],
+      });
+    if (u.includes('events/KXNBAPTS-27JAN01SASWAS'))
+      return Response.json({
+        event: { title: 'San Antonio vs Washington: Points', series_ticker: 'KXNBAPTS' },
+        markets: [
+          {
+            ticker: 'KXNBAPTS-27JAN01SASWAS-WASTYOUNG3-20',
+            event_ticker: 'KXNBAPTS-27JAN01SASWAS',
+            yes_sub_title: 'Trae Young: 20+',
+            status: 'active',
+            result: '',
+            floor_strike: 19.5,
+            strike_type: 'greater',
+            custom_strike: { player: 'trae' },
+            yes_bid_dollars: '0.40',
+            yes_ask_dollars: '0.42',
+            no_bid_dollars: '0.58',
+            no_ask_dollars: '0.60',
+          },
+        ],
+      });
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  const cards = await buildReviewCards(
+    [
+      {
+        app: 'DraftKings',
+        action: 'buy',
+        type: 'parlay',
+        symbol: null,
+        exactWording: 'SGP · 2 LEGS',
+        teamsOrPlayer: ['San Antonio Spurs', 'Washington Wizards'],
+        pickedTeamOrPlayer: null,
+        league: 'NBA',
+        market: null,
+        stat: null,
+        period: 'full_game',
+        line: null,
+        overUnder: null,
+        side: null,
+        eventDate: '2027-01-01',
+        optionExpiry: null,
+        optionStrike: null,
+        optionType: null,
+        stake: 20,
+        odds: 260,
+        payout: 72,
+        toWin: null,
+        quantity: null,
+        price: null,
+        fee: null,
+        time: null,
+        status: 'open',
+        bonusBet: false,
+        legs: [
+          {
+            exactWording: 'San Antonio Spurs -7.5',
+            teamsOrPlayer: ['San Antonio Spurs', 'Washington Wizards'],
+            pickedTeamOrPlayer: 'San Antonio Spurs',
+            league: 'NBA',
+            market: 'spread',
+            stat: null,
+            period: 'full_game',
+            line: -7.5,
+            overUnder: null,
+            side: null,
+            eventDate: null,
+            symbol: null,
+          },
+          {
+            exactWording: 'Trae Young 20+ Points',
+            teamsOrPlayer: ['Trae Young'],
+            pickedTeamOrPlayer: 'Trae Young',
+            league: null,
+            market: 'player_stat',
+            stat: 'Points',
+            period: 'full_game',
+            line: 19.5,
+            overUnder: 'over',
+            side: null,
+            eventDate: null,
+            symbol: null,
+          },
+        ],
+      },
+    ],
+    { ownEvents: [], holdings: [], alpacaConfigured: true },
+    { request: fakeKalshi, kalshiSearchUrl: '' },
+  );
+
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].matchQuality, 'exact');
+  assert.deepEqual(cards[0].instrument?.legs?.map((l) => `${l.ticker}:${l.outcome}`).sort(), [
+    'KXNBAPTS-27JAN01SASWAS-WASTYOUNG3-20:yes',
+    'KXNBASPREAD-27JAN01SASWAS-SAS8:yes',
+  ]);
+});

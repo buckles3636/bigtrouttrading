@@ -807,7 +807,15 @@ export async function buildReviewCards(
     // --- Kalshi predictions, sportsbook single bets, and parlays ---
     const isParlay = t.type === 'parlay' || t.legs.length >= 2;
     const rawLegs: ExtractedLeg[] = isParlay
-      ? t.legs
+      ? t.legs.map((leg) => ({
+          ...leg,
+          league: leg.league || t.league,
+          eventDate: leg.eventDate || t.eventDate,
+          teamsOrPlayer:
+            leg.teamsOrPlayer.length >= 2 || !t.teamsOrPlayer.length
+              ? leg.teamsOrPlayer
+              : [...new Set([...leg.teamsOrPlayer, ...t.teamsOrPlayer])],
+        }))
       : [
           {
             exactWording: t.exactWording,
