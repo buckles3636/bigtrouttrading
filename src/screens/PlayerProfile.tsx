@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { CorrectionNote, type Correction } from '../components/CorrectionNote';
 import { ValueChart } from '../components/ValueChart';
 import { summarize, toPoints, type HistoryPoint } from '../chart-math';
-import { currency, dateTime, gainClass, preciseMoney, signedUsd, usd } from '../format';
+import { currency, dateTime, gainClass, preciseMoney, signedUsd, unitPrice, usd } from '../format';
 import { settings } from '../settings';
 import type { TradeValue, SettlementRow } from '../components/TradeValue';
 type Trade = {
@@ -118,13 +118,13 @@ function PositionCard({ p }: { p: Position }) {
         </span>
       </p>
       <p>
-        <b>{qty(p.opened)}</b> {unit} at avg <b>{preciseMoney(String(avgOpen))}</b>
+        <b>{qty(p.opened)}</b> {unit} at avg <b>{unitPrice(String(avgOpen), p.instrument.kind)}</b>
         {p.instrument.outcome && ` · ${p.instrument.outcome.toUpperCase()}`}
         {Number(p.closed) > 0 && (
           <>
             {' '}
             · {p.status === 'settled' ? 'settled' : short ? 'covered' : 'sold'} at avg{' '}
-            <b>{preciseMoney(String(avgClose))}</b>
+            <b>{unitPrice(String(avgClose), p.instrument.kind)}</b>
           </>
         )}
       </p>
@@ -401,7 +401,8 @@ export function PlayerProfile({ id, api }: { id: string; api: (path: string) => 
                       <span className="negative">REMOVED</span>
                     </div>
                     <p>
-                      <b>{t.quantity.replace(/^-/, '')}</b> at <b>{preciseMoney(t.price)}</b> ·{' '}
+                      <b>{t.quantity.replace(/^-/, '')}</b> at{' '}
+                      <b>{unitPrice(t.price, t.instrument.kind)}</b> ·{' '}
                       {Number(t.quantity) < 0 ? 'sell' : 'buy'}
                       {t.instrument.outcome && ` · ${t.instrument.outcome.toUpperCase()}`} · Fee{' '}
                       {preciseMoney(t.fee)}

@@ -35,7 +35,9 @@ export async function buildApp() {
     // Database errors quote the offending row, which can hold an address.
     logger: { redact: ['err.detail', 'err.where'] },
     bodyLimit: 32768,
-    requestTimeout: 15000,
+    // A whole upload may take a minute on a slow phone; screenshot.ts keeps other bodies to 15 s.
+    requestTimeout: 60000,
+    http: { headersTimeout: 15000, connectionsCheckingInterval: 5000 },
     connectionTimeout: 15000,
     maxRequestsPerSocket: 1000,
     // The sandbox site lives under /dev/, with or without a proxy that strips the prefix.

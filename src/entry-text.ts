@@ -1,4 +1,4 @@
-import { money, preciseMoney } from './format';
+import { money, unitPrice } from './format.ts';
 
 const cashNames: Record<string, string> = {
   initial: 'Starting stake',
@@ -14,5 +14,5 @@ const cashNames: Record<string, string> = {
 export function entryText(data: any, label: string = data.instrument?.label) {
   if (data.type !== 'trade') return `${cashNames[data.type]} · ${money(data.amount)}`;
   const { quantity, price } = data;
-  return `${Number(quantity) < 0 ? 'Sold' : 'Bought'} ${String(quantity).replace('-', '')} ${label} at ${preciseMoney(price)}`;
+  return `${Number(quantity) < 0 ? 'Sold' : 'Bought'} ${String(quantity).replace('-', '')} ${label} at ${unitPrice(price, data.instrument?.kind)}`;
 }

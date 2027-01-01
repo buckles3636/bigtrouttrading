@@ -497,7 +497,7 @@ const TEAMS: TeamDef[] = [
   {
     id: 'nba:NYK',
     league: 'nba',
-    codes: ['nyk'],
+    codes: ['nyk', 'ny'],
     strong: ['new york knicks', 'ny knicks', 'knicks'],
     city: ['new york'],
   },
@@ -525,7 +525,7 @@ const TEAMS: TeamDef[] = [
   {
     id: 'nba:PHX',
     league: 'nba',
-    codes: ['phx'],
+    codes: ['phx', 'pho'],
     strong: ['phoenix suns', 'suns'],
     city: ['phoenix'],
   },
@@ -618,7 +618,7 @@ const TEAMS: TeamDef[] = [
   {
     id: 'nhl:CBJ',
     league: 'nhl',
-    codes: ['cbj'],
+    codes: ['cbj', 'clb'],
     strong: ['columbus blue jackets', 'blue jackets'],
     city: ['columbus'],
   },
@@ -667,7 +667,7 @@ const TEAMS: TeamDef[] = [
   {
     id: 'nhl:MTL',
     league: 'nhl',
-    codes: ['mtl'],
+    codes: ['mtl', 'mon'],
     strong: ['montreal canadiens', 'canadiens', 'habs'],
     city: ['montreal'],
   },
@@ -772,7 +772,7 @@ const TEAMS: TeamDef[] = [
   {
     id: 'nhl:VGK',
     league: 'nhl',
-    codes: ['vgk', 'lv'],
+    codes: ['vgk', 'vgs', 'lv'],
     strong: ['vegas golden knights', 'golden knights', 'knights'],
     city: ['vegas', 'las vegas'],
   },
@@ -1052,8 +1052,13 @@ export function resolveTeams(text: string, league: string | null = null): TeamDe
   const pool = lg && PRO_LEAGUES.has(lg) ? TEAMS.filter((t) => t.league === lg) : TEAMS;
 
   // Score each team: multi-word full phrase > unique strong token > code > city name.
+  // A word that belongs to no part of the team's name means another team ("Houston Cougars").
   const scored: { team: TeamDef; score: number }[] = [];
   for (const t of pool) {
+    const own = new Set(
+      [...t.strong, ...t.city, ...t.codes, 'the team moneyline ml'].join(' ').split(' '),
+    );
+    if (![...words].every((w) => own.has(w) || /^\d+$/.test(w))) continue;
     let best = 0;
     for (const s of t.strong) {
       if (hasPhrase(n, words, s)) best = Math.max(best, s.includes(' ') ? 4 : 3);
@@ -1083,9 +1088,83 @@ export function normalizeSchoolName(s: string): string {
     .replace(/\s+(?:over|under)\s+\d.*$/i, '')
     .replace(/\?+$/, '')
     .trim();
-  const n = normText(stripped).replace(/\bst$/i, 'state');
-  return n;
+  return normText(stripped).replace(/\bst$/i, 'state');
 }
+
+// Nicknames of college teams. Only these may follow a school's name on a slip: what is left of
+// "Kansas State Wildcats" after "Kansas" is not a nickname, so it is never Kansas.
+const COLLEGE_NICKNAMES = new Set(
+  `49ers, aggies, anteaters, antelopes, aztecs, badgers, bearcats, bearkats, bears, beavers, bengals,
+  big green, big red, billikens, bison, black bears, black knights, blazers, blue demons, blue devils,
+  blue hens, blue hose, blue raiders, bluejays, blue jays, bobcats, boilermakers, bonnies, braves, broncos,
+  broncs, bruins, buccaneers, buckeyes, buffaloes, bulldogs, bulls, camels, cardinal, cardinals,
+  catamounts, cavaliers, chanticleers, chippewas, cobbers, colonels, colonials, commodores, cornhuskers,
+  cougars, cowboys, cowgirls, coyotes, crimson, crimson tide, crusaders, cyclones, deacons, delta devils,
+  demon deacons, demons, dolphins, dons, dragons, ducks, dukes, eagles, explorers, falcons, fighting camels,
+  fighting hawks, fighting illini, fighting irish, flames, flyers, friars, gaels, gamecocks, gators,
+  golden bears, golden eagles, golden flashes, golden gophers, golden griffins, golden grizzlies,
+  golden hurricane, golden lions, governors, great danes, green wave, greyhounds, grizzlies, hatters,
+  hawkeyes, hawks, highlanders, hilltoppers, hokies, hoosiers, horned frogs, hornets, hoyas, hurricanes,
+  huskers, huskies, islanders, jackrabbits, jaguars, jaspers, jayhawks, keydets, knights, lakers, lancers,
+  leathernecks, leopards, lions, lobos, longhorns, lumberjacks, mastodons, matadors, mavericks, mean green,
+  midshipmen, miners, minutemen, minutewomen, mocs, monarchs, mountain hawks, mountaineers, musketeers,
+  mustangs, nittany lions, norse, ospreys, owls, paladins, panthers, patriots, peacocks, penguins, phoenix,
+  pilots, pioneers, pirates, pride, privateers, purple aces, purple eagles, quakers, racers, ragin cajuns,
+  raiders, rainbow warriors, rainbow wahine, ramblers, rams, rattlers, razorbacks, rebels, red flash,
+  red foxes, red raiders, red storm, red wolves, redbirds, redhawks, retrievers, revolutionaries,
+  river hawks, roadrunners, rockets, roos, royals, runnin bulldogs, runnin rebels, salukis, scarlet knights,
+  screaming eagles, seahawks, seawolves, seminoles, sharks, shockers, skyhawks, sooners, spartans, spiders,
+  stags, sun devils, sycamores, tar heels, terrapins, terps, terriers, texans, thunderbirds,
+  thundering herd, tigers, titans, tommies, toreros, trailblazers, tribe, tritons, trojans, utes, vandals,
+  vaqueros, vikings, volunteers, vols, warhawks, warriors, waves, wildcats, wolf pack, wolfpack, wolverines,
+  wolves, yellow jackets, zips`
+    .split(',')
+    .map((name) => name.trim()),
+);
+
+// Other common names of a school -> the name Kalshi uses, both normalized.
+const SCHOOL_ALIASES = new Map([
+  ['brigham young', 'byu'],
+  ['central florida', 'ucf'],
+  ['connecticut', 'uconn'],
+  ['hawaii', 'hawai i'],
+  ['louisiana state', 'lsu'],
+  ['massachusetts', 'umass'],
+  ['miami florida', 'miami fl'],
+  ['miami hurricanes', 'miami fl'],
+  ['miami ohio', 'miami oh'],
+  ['miami redhawks', 'miami oh'],
+  ['mississippi', 'ole miss'],
+  ['north carolina state', 'nc state'],
+  ['pitt', 'pittsburgh'],
+  ['southern california', 'usc'],
+  ['southern methodist', 'smu'],
+  ['st mary s', 'saint mary s'],
+  ['texas christian', 'tcu'],
+  ['unc', 'north carolina'],
+  ['ut martin', 'tennessee martin'],
+]);
+
+/** A school's comparable names: as written and without its nickname. */
+function schoolNames(text: string): string[] {
+  const full = normalizeSchoolName(text).replace(/\blady\s+/, '');
+  const words = full.split(' ');
+  const cut = words.findIndex((_, i) => i > 0 && COLLEGE_NICKNAMES.has(words.slice(i).join(' ')));
+  const names = [full];
+  if (cut > 0) names.push(words.slice(0, cut).join(' ').replace(/\bst$/, 'state'));
+  return names.map((name) => SCHOOL_ALIASES.get(name) ?? name);
+}
+
+/** Every word that can stand for one of these teams on a slip. */
+export function nameWords(names: readonly string[], league: string | null): Set<string> {
+  const teams = names.flatMap((name) => resolveTeams(name, league));
+  const all = [...names, ...teams.flatMap((t) => [...t.strong, ...t.city, ...t.codes])];
+  if (!teams.length) all.push(...COLLEGE_NICKNAMES, 'state', 'st');
+  return new Set(all.flatMap((name) => normText(name).split(' ')));
+}
+
+const isProTeamName = (norm: string) =>
+  TEAMS.some((t) => t.strong.some((name) => name.includes(' ') && name === norm));
 
 /**
  * Checks whether a haystack (e.g. a Kalshi market title/yesLabel or game side) refers to a given team name.
@@ -1108,6 +1187,7 @@ export function textMatchesName(
   if (!isNonProLeague) {
     // If the name resolves to known pro team(s), require the haystack to match one of those exact team defs.
     const nameTeams = resolveTeams(n, league);
+    if (!nameTeams.length && lg) return false;
     if (nameTeams.length) {
       return nameTeams.some((t) => {
         for (const s of t.strong) if (hasPhrase(h, hWords, s)) return true;
@@ -1118,16 +1198,12 @@ export function textMatchesName(
     }
   }
 
-  // Whole-school comparison: strip trailing market boilerplate from haystack, normalize trailing St -> State,
-  // and require exact whole-name equality (or exact equality with either side of "A vs B").
-  const want = normalizeSchoolName(name);
-  if (!want) return false;
-  const sides = splitGameSides(haystack);
-  if (sides) {
-    return normalizeSchoolName(sides[0]) === want || normalizeSchoolName(sides[1]) === want;
-  }
-  const candSchool = normalizeSchoolName(haystack);
-  return candSchool === want;
+  // Whole-school comparison, also with either side of "A vs B".
+  if (isProTeamName(n)) return false;
+  const wanted = schoolNames(name).filter(Boolean);
+  return (splitGameSides(haystack) ?? [haystack]).some((side) =>
+    schoolNames(side).some((school) => wanted.includes(school)),
+  );
 }
 
 /**
@@ -1162,6 +1238,15 @@ export function playerMatchesCandidate(
   return null;
 }
 
+/** The player's name as Kalshi gives it, from the contract's own fields. */
+export function candidatePlayerText(c: KalshiCandidate): string {
+  const ids = c.customStrike as Record<string, unknown> | null;
+  const named = Object.entries(ids ?? {})
+    .filter(([k, v]) => /player/i.test(k) && typeof v === 'string')
+    .map(([, v]) => v);
+  return [...named, c.yesLabel, c.title].join(' ').trim();
+}
+
 const LEAGUE_PREFIX: Record<string, string> = {
   nfl: 'KXNFL',
   nba: 'KXNBA',
@@ -1181,6 +1266,7 @@ const LEAGUE_PREFIX: Record<string, string> = {
 };
 
 const PERIOD_TOKEN_RE = /(?:1H|2H|1Q|2Q|3Q|4Q|1P|2P|3P|F5)/;
+const MAX_PLAYER_EVENTS = 24;
 
 /**
  * Parses a period into Kalshi's exact series prefix token:
@@ -1336,15 +1422,35 @@ const STAT_EXACT_MAP: Record<string, Record<string, string>> = {
   },
 };
 
+/** The Kalshi series of a stat, over all leagues. */
+const seriesOf = (stat: string | null) =>
+  Object.values(STAT_EXACT_MAP)
+    .map((table) => table[normalizeStatKey(stat ?? '')])
+    .filter(Boolean);
+
+export const knownStat = (stat: string) => seriesOf(stat).length > 0;
+
+/** Whether two stats on a slip ("PTS + REB", "Points & Rebounds") are the same known one. */
+export const isSameStat = (a: string, b: string | null) =>
+  knownStat(a) && seriesOf(a).join() === seriesOf(b).join();
+
+/** Every word that names a stat. */
+export const STAT_WORDS = new Set(
+  Object.values(STAT_EXACT_MAP)
+    .flatMap((table) => Object.keys(table))
+    .flatMap((stat) => stat.match(/\b[a-z]{2,}\b/g) ?? []),
+);
+
 function normalizeStatKey(raw: string): string {
   return raw
     .toLowerCase()
     .replace(/\s*\+\s*/g, ' + ')
-    .replace(/\s*&\s*/g, ' + ')
+    .replace(/\s*&\s*|,\s*(?:and\s+)?/g, ' + ')
     .replace(/\band\b/g, '+')
+    .replace(/\bo\/u\b/g, '')
     .replace(/[^a-z0-9+\s]/g, ' ')
     .replace(/\s+/g, ' ')
-    .replace(/^(?:player|alt|alternate|total)\s+/i, '')
+    .replace(/^(?:player|alt|alternate|total|combined)\s+/i, '')
     .trim();
 }
 
@@ -1696,7 +1802,7 @@ function dayDiff(isoA: string, isoB: string): number | null {
 }
 
 /** Splits "Team A vs Team B" or "Team A at Team B" into its two halves. */
-function splitGameSides(title: string): [string, string] | null {
+export function splitGameSides(title: string): [string, string] | null {
   const parts = title.split(/\s+(?:vs\.?|at|@)\s+/i).map((s) => s.trim());
   return parts.length === 2 && parts[0] && parts[1] ? [parts[0], parts[1]] : null;
 }
@@ -1706,6 +1812,7 @@ function gameMatchesTeams(
   ev: { eventTicker: string; title: string; subTitle: string },
   gameTeams: readonly string[],
   league: string | null,
+  matches = textMatchesName,
 ): boolean {
   if (!gameTeams.length) return false;
   const sides = splitGameSides(ev.title);
@@ -1717,18 +1824,18 @@ function gameMatchesTeams(
   if (gameTeams.length >= 2 && side0 && side1) {
     // Check that team A matches one side and team B matches the OTHER side.
     const [a, b] = gameTeams;
-    const direct = textMatchesName(side0, a, league) && textMatchesName(side1, b, league);
-    const swapped = textMatchesName(side0, b, league) && textMatchesName(side1, a, league);
+    const direct = matches(side0, a, league) && matches(side1, b, league);
+    const swapped = matches(side0, b, league) && matches(side1, a, league);
     return direct || swapped;
   }
 
   // Only one team known: require it to match exactly one side.
   if (side0 && side1) {
-    const m0 = textMatchesName(side0, gameTeams[0], league);
-    const m1 = textMatchesName(side1, gameTeams[0], league);
+    const m0 = matches(side0, gameTeams[0], league);
+    const m1 = matches(side1, gameTeams[0], league);
     return m0 !== m1;
   }
-  return textMatchesName(ev.title, gameTeams[0], league);
+  return matches(ev.title, gameTeams[0], league);
 }
 
 function prefixToLeague(prefix: string): string | null {
@@ -1761,6 +1868,76 @@ function milestoneSeriesMatches(
   return per === ''
     ? series.endsWith('GAME')
     : series.endsWith(per) || series.endsWith(`${per}WINNER`);
+}
+
+/** "Kansas Something" could be Kansas, but the rest of the name is not a known nickname. */
+function mayBeSchool(school: string, name: string): boolean {
+  const known = `${normalizeSchoolName(school)} `;
+  const full = normalizeSchoolName(name);
+  return (
+    !isProTeamName(full) &&
+    full.startsWith(known) &&
+    !/^(?:st|state|tech|a|christian|southern|city|valley)\b/.test(full.slice(known.length))
+  );
+}
+
+/** Bets on one game, where code alone can find the contract or say that there is none. */
+export const isGameBet = (bet: Pick<ExtractedLeg, 'market' | 'league'>) =>
+  ['winner', 'spread', 'total', 'team_total', 'player_stat', 'period'].includes(bet.market ?? '') ||
+  (!!normalizeLeague(bet.league) && bet.market !== 'future');
+
+/** Finds a player's contracts when the slip does not show the game. */
+async function findPlayerCandidates(
+  bet: ExtractedLeg,
+  prefixes: readonly string[],
+  deps: KalshiSearchDeps,
+): Promise<KalshiCandidate[]> {
+  const player = bet.pickedTeamOrPlayer;
+  if (!player) return [];
+  let complete = true;
+  const open: { eventTicker: string; date: string | null }[] = [];
+  const series = prefixes.flatMap((p) =>
+    desiredSeriesForGame(p, 'player_stat', bet.period, bet.stat, bet.exactWording),
+  );
+  await parallelLimit(series, 4, async (ticker) => {
+    const list = await fetchSeriesOpenEvents(ticker, deps);
+    complete &&= list.complete;
+    for (const e of list.events)
+      open.push({ eventTicker: e.eventTicker, date: parseEventDate(e.eventTicker) });
+  });
+  const near = (days: number) =>
+    open.filter((e) => e.date && dayDiff(bet.eventDate!, e.date) === days);
+  const sameDay = bet.eventDate ? near(0) : [];
+  const events = (bet.eventDate ? (sameDay.length ? sameDay : near(1)) : open)
+    .sort((a, b) => (a.date ?? '9999').localeCompare(b.date ?? '9999'))
+    .slice(0, MAX_PLAYER_EVENTS);
+
+  const found: { candidate: KalshiCandidate; exact: boolean }[] = [];
+  await parallelLimit(events, 4, async (e) => {
+    for (const candidate of await fetchEventMarkets(e.eventTicker, deps)) {
+      const match = playerMatchesCandidate(candidatePlayerText(candidate), player);
+      if (match) found.push({ candidate, exact: match === 'exact' });
+    }
+  });
+  const certain =
+    complete &&
+    !deps.status?.kalshiError &&
+    events.length < MAX_PLAYER_EVENTS &&
+    (!bet.eventDate || sameDay.length > 0) &&
+    found.every((f) => f.exact) &&
+    new Set(found.map((f) => f.candidate.eventTicker)).size === 1;
+  return found
+    .map((f) => f.candidate)
+    .sort((a, b) => (a.eventDate ?? '').localeCompare(b.eventDate ?? ''))
+    .map((c) =>
+      certain
+        ? c
+        : {
+            ...c,
+            ambiguousGame: true,
+            warningNote: 'The game is not on the screenshot. Confirm the player and the game.',
+          },
+    );
 }
 
 /** Finds open, non-combo Kalshi candidate contracts for one extracted bet or parlay leg. */
@@ -1797,38 +1974,15 @@ export async function findKalshiCandidates(
 
   // 2. Sports game markets: strictly identify ONE game (teams + date), then fetch ONLY the right period/stat series.
   const league = normalizeLeague(bet.league);
-  const isGameMarket =
-    bet.market === 'winner' ||
-    bet.market === 'spread' ||
-    bet.market === 'total' ||
-    bet.market === 'team_total' ||
-    bet.market === 'player_stat' ||
-    bet.market === 'period' ||
-    (!!league && bet.market !== 'future');
+  const playerName = bet.market === 'player_stat' ? normText(bet.pickedTeamOrPlayer ?? '') : '';
+  const gameTeams = [...new Set(bet.teamsOrPlayer)].filter((t) => t && normText(t) !== playerName);
+  const pick = bet.pickedTeamOrPlayer;
+  if (!playerName && pick && !gameTeams.some((t) => textMatchesName(t, pick, league)))
+    gameTeams.push(pick);
 
-  // Exclude the player's own name from game team matching on player props.
-  const gameTeams = [
-    ...new Set(
-      (bet.market === 'player_stat'
-        ? bet.teamsOrPlayer.filter(
-            (t) => !bet.pickedTeamOrPlayer || normText(t) !== normText(bet.pickedTeamOrPlayer),
-          )
-        : [
-            ...bet.teamsOrPlayer,
-            ...(bet.pickedTeamOrPlayer &&
-            !bet.teamsOrPlayer.some((t) => textMatchesName(t, bet.pickedTeamOrPlayer!, league))
-              ? [bet.pickedTeamOrPlayer]
-              : []),
-          ]
-      ).filter(Boolean),
-    ),
-  ];
-
-  if (isGameMarket) {
+  if (isGameBet(bet)) {
     const per = parsePeriod(bet.period);
     if (per === null) return []; // Unrecognized period never degrades into full game.
-    if (!gameTeams.length) return [];
-
     // If a league is explicitly stated on the bet slip but unrecognized (e.g. PWHL, NCAA Hockey, College Baseball),
     // NEVER fall back to searching the 6 US major leagues!
     const hasUnrecognizedLeague = !!bet.league && !league;
@@ -1837,6 +1991,8 @@ export async function findKalshiCandidates(
       : hasUnrecognizedLeague
         ? []
         : ['KXNFL', 'KXNBA', 'KXNHL', 'KXMLB', 'KXNCAAMB', 'KXNCAAF'];
+    if (!gameTeams.length)
+      return bet.market === 'player_stat' ? findPlayerCandidates(bet, prefixes, deps) : [];
 
     type MatchedGame = {
       prefix: string;
@@ -1848,23 +2004,33 @@ export async function findKalshiCandidates(
     const matchedGames: MatchedGame[] = [];
 
     let anyIncompleteList = false;
-    await parallelLimit(prefixes, 4, async (prefix) => {
-      const pLeague = prefixToLeague(prefix);
-      const { events: gameEvents, complete } = await fetchSeriesOpenEvents(`${prefix}GAME`, deps);
-      if (!complete) anyIncompleteList = true;
-      for (const ev of gameEvents) {
-        if (!gameMatchesTeams(ev, gameTeams, pLeague)) continue;
-        const evDate = parseEventDate(ev.eventTicker);
-        const diff = bet.eventDate && evDate ? dayDiff(bet.eventDate, evDate) : null;
-        matchedGames.push({
-          prefix,
-          eventTicker: ev.eventTicker,
-          gameTitle: ev.title,
-          eventDate: evDate,
-          diff,
-        });
-      }
-    });
+    const searchGames = async (matches: typeof textMatchesName) => {
+      await parallelLimit(prefixes, 4, async (prefix) => {
+        const pLeague = prefixToLeague(prefix);
+        const { events: gameEvents, complete } = await fetchSeriesOpenEvents(`${prefix}GAME`, deps);
+        if (!complete) anyIncompleteList = true;
+        for (const ev of gameEvents) {
+          if (!gameMatchesTeams(ev, gameTeams, pLeague, matches)) continue;
+          const evDate = parseEventDate(ev.eventTicker);
+          const diff = bet.eventDate && evDate ? dayDiff(bet.eventDate, evDate) : null;
+          matchedGames.push({
+            prefix,
+            eventTicker: ev.eventTicker,
+            gameTitle: ev.title,
+            eventDate: evDate,
+            diff,
+          });
+        }
+      });
+    };
+    await searchGames(textMatchesName);
+    const unclearSchool = !matchedGames.length && !anyIncompleteList;
+    if (unclearSchool)
+      await searchGames(
+        (school, name, pLeague) =>
+          textMatchesName(school, name, pLeague) ||
+          (!!pLeague?.startsWith('ncaa') && mayBeSchool(school, name)),
+      );
 
     // Strict date filtering:
     // - Exact day (diff 0) -> exact if unique and game list complete.
@@ -1901,6 +2067,10 @@ export async function findKalshiCandidates(
         chosenGame = sorted[0];
         ambiguousGame = true;
       }
+    }
+    if (unclearSchool && chosenGame) {
+      ambiguousGame = true;
+      warningNote = `Could not tell for certain which schools these are: ${gameTeams.join(', ')}. Confirm the game before posting.`;
     }
     if (anyIncompleteList && chosenGame) {
       ambiguousGame = true;
